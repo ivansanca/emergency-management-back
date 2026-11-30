@@ -10,6 +10,7 @@ import com.emergencias.emergency_management.repository.DecisionRuleRepository;
 import com.emergencias.emergency_management.repository.IncidentRepository;
 import com.emergencias.emergency_management.repository.ResourceRepository;
 import com.emergencias.emergency_management.repository.projection.ApplicableRuleRow;
+import com.emergencias.emergency_management.repository.projection.AssignedResourceRow;
 import com.emergencias.emergency_management.repository.projection.ResourceCandidateRow;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,9 +20,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -35,6 +38,13 @@ import java.util.stream.Collectors;
  * of the rule, picks the fastest available resources. Requirements that cannot
  * be covered are reported instead of failing. The same incident over the same
  * graph always produces the same recommendation.
+ * <p>
+ * Resources already assigned to the incident, and not released, are counted
+ * first: each one covers a single requirement, in the order of the
+ * requirements, and only what is still missing is recommended and, if it
+ * cannot be found, reported as a shortfall. A new incident has no assignments,
+ * so the automatic recommendation at registration takes the same path and
+ * asks for the full rule.
  */
 @Service
 @RequiredArgsConstructor
@@ -77,22 +87,31 @@ public class DecisionService {
 
         ApplicableRuleRow selectedRule = rule.get();
 
-        List<Requirement> requirements =
-                requirementsOf(selectedRule, applicableRules);
+        // Assigned resources are no longer available, so without this the
+        // same need would be recommended again in full after every assignment.
+        List<Requirement> requirements = discountAssigned(
+                requirementsOf(selectedRule, applicableRules),
+                resourceRepository.findAssignedToIncident(incidentId));
 
-        List<String> eligibleTypes =
-                resourceTypesOf(selectedRule, applicableRules);
+        // Only the types still missing are searched: a need that is already
+        // covered does not pay for the routing query.
+        List<String> missingTypes = requirements.stream()
+                .filter(requirement -> requirement.missing() > 0)
+                .flatMap(requirement -> requirement.types().stream())
+                .distinct()
+                .sorted()
+                .toList();
 
         List<ResourceCandidateRow> candidates = new ArrayList<>();
-        if (!eligibleTypes.isEmpty()) {
+        if (!missingTypes.isEmpty()) {
             candidates.addAll(resourceRepository.findAvailableForIncident(
                     incidentId,
-                    eligibleTypes,
+                    missingTypes,
                     decisionProperties.getMaxDistanceKm(),
                     decisionProperties.getMaxTravelTimeMinutes()));
             candidates.addAll(
                     resourceRepository.findAvailableAerialResources(
-                            eligibleTypes));
+                            missingTypes));
         }
 
         Set<String> selectedIds = new HashSet<>();
@@ -103,15 +122,15 @@ public class DecisionService {
                     .filter(candidate -> requirement.types()
                             .contains(candidate.type()))
                     .filter(candidate -> !selectedIds.contains(candidate.id()))
-                    .limit(requirement.quantity())
+                    .limit(requirement.missing())
                     .toList();
 
             picked.forEach(candidate -> selectedIds.add(candidate.id()));
 
-            if (picked.size() < requirement.quantity()) {
+            if (picked.size() < requirement.missing()) {
                 shortfalls.add(ResourceShortfall.builder()
                         .requirement(requirement.label())
-                        .requested(requirement.quantity())
+                        .requested(requirement.missing())
                         .found(picked.size())
                         .build());
             }
@@ -130,15 +149,16 @@ public class DecisionService {
                                 : ".")
                         + " Necesidades: "
                         + requirements.stream()
-                        .map(requirement -> requirement.quantity()
-                                + " x " + requirement.label())
+                        .map(Requirement::describe)
                         .collect(Collectors.joining(", "));
 
         log.info(
                 "Decisión para incidente {} mediante regla {}: "
-                        + "{} recursos recomendados, {} necesidades sin cubrir",
+                        + "{} recursos ya asignados, {} recomendados, "
+                        + "{} necesidades sin cubrir",
                 incidentId,
                 selectedRule.ruleId(),
+                requirements.stream().mapToInt(Requirement::assigned).sum(),
                 recommendations.size(),
                 shortfalls.size());
 
@@ -269,15 +289,63 @@ public class DecisionService {
         return typesByGroup.entrySet().stream()
                 .map(entry -> new Requirement(
                         entry.getValue(),
-                        quantityByGroup.get(entry.getKey())))
+                        quantityByGroup.get(entry.getKey()),
+                        0))
                 .sorted(Comparator.comparing(Requirement::label))
                 .toList();
     }
 
-    private record Requirement(Set<String> types, int quantity) {
+    /**
+     * Counts the assigned resources against the requirements, in the order of
+     * the requirements. Each resource covers the first requirement that
+     * accepts its type and still has room, so a type that appears in two
+     * requirements is never counted twice, and a requirement never counts
+     * more resources than it asks for.
+     */
+    private static List<Requirement> discountAssigned(
+            List<Requirement> requirements,
+            List<AssignedResourceRow> assignedResources) {
+
+        // A resource without a type cannot cover anything, and the TreeSet of
+        // the requirement types rejects null lookups.
+        List<String> uncountedTypes = new ArrayList<>(assignedResources.stream()
+                .map(AssignedResourceRow::type)
+                .filter(Objects::nonNull)
+                .toList());
+
+        List<Requirement> discounted = new ArrayList<>();
+        for (Requirement requirement : requirements) {
+            int assigned = 0;
+            Iterator<String> types = uncountedTypes.iterator();
+            while (assigned < requirement.quantity() && types.hasNext()) {
+                if (requirement.types().contains(types.next())) {
+                    types.remove();
+                    assigned++;
+                }
+            }
+            discounted.add(new Requirement(
+                    requirement.types(), requirement.quantity(), assigned));
+        }
+        return discounted;
+    }
+
+    /**
+     * A need of the rule: how many resources of any of its types it asks for
+     * and how many of them the incident already has.
+     */
+    private record Requirement(Set<String> types, int quantity, int assigned) {
 
         String label() {
             return String.join("/", types);
+        }
+
+        int missing() {
+            return quantity - assigned;
+        }
+
+        String describe() {
+            return quantity + " x " + label()
+                    + (assigned > 0 ? " (asignados: " + assigned + ")" : "");
         }
     }
 }

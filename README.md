@@ -93,6 +93,12 @@ emergencia, y repite el alta con `confirmNew=true`, o la misma, y añade su
 aviso al incidente con `POST /api/incidents/{id}/detections`, que no notifica
 nada ni cambia la gravedad. Ver [`http/alta-cercana.http`](http/alta-cercana.http).
 
+La recomendación descuenta los recursos que el incidente ya tiene asignados (y
+no liberados): cada uno cubre una sola necesidad de la regla y solo se
+recomienda, o se informa como no cubierto, lo que falta. `ruleApplied` lo
+indica por necesidad, por ejemplo `4 x FOREST_ENGINE/RURAL_ENGINE
+(asignados: 3)`.
+
 Ejemplo de incidente (la ubicación se indica con `zoneCode`, con coordenadas o
 con ambos):
 
