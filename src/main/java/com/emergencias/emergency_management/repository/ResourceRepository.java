@@ -2,6 +2,7 @@ package com.emergencias.emergency_management.repository;
 
 import com.emergencias.emergency_management.dto.ResourceSummary;
 import com.emergencias.emergency_management.model.EmergencyResource;
+import com.emergencias.emergency_management.repository.projection.AssignedResourceRow;
 import com.emergencias.emergency_management.repository.projection.ResourceCandidateRow;
 import org.springframework.data.neo4j.repository.Neo4jRepository;
 import org.springframework.data.neo4j.repository.query.Query;
@@ -142,6 +143,23 @@ public interface ResourceRepository
         """)
     List<ResourceCandidateRow> findAvailableAerialResources(
             @Param("eligibleTypes") List<String> eligibleTypes);
+
+    /**
+     * Resources assigned to the incident right now, with their type, oldest
+     * assignment first. Released assignments are history and do not count.
+     * The type falls back to the property of the resource, as in the rest of
+     * the queries, for resources created before {@code HAS_TYPE} existed.
+     */
+    @Query("""
+        MATCH (r:Resource)-[a:ASSIGNED_TO]->(:Incident {id: $incidentId})
+        WHERE a.releasedAt IS NULL
+        OPTIONAL MATCH (r)-[:HAS_TYPE]->(rt:ResourceType)
+        RETURN r.id AS id,
+               coalesce(rt.name, r.type) AS type
+        ORDER BY a.assignedAt ASC, id ASC
+        """)
+    List<AssignedResourceRow> findAssignedToIncident(
+            @Param("incidentId") String incidentId);
 
     /**
      * Assigns the resource if it is still available and the incident is still

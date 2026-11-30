@@ -110,6 +110,41 @@ final class TestGraph {
                 "severity", severity));
     }
 
+    /** One more available rural engine, based in the given zone. */
+    void ruralEngine(String resourceId, String zoneCode) {
+        run("""
+            MATCH (z:Zone {ineCode: $zone})
+            MATCH (rt:ResourceType {name: 'RURAL_ENGINE'})
+            CREATE (r:Resource {id: $id, name: $id, type: 'RURAL_ENGINE',
+                                available: true})
+            CREATE (r)-[:LOCATED_IN]->(z)
+            CREATE (r)-[:HAS_TYPE]->(rt)
+            """, Map.of("zone", zoneCode, "id", resourceId));
+    }
+
+    /**
+     * Adds a resource type to a need of the test rule, creating the type if
+     * it does not exist.
+     */
+    void allowInTestRule(String typeName, String group, int quantity) {
+        run("""
+            MATCH (rule:DecisionRule {id: 'RULE-TEST'})
+            MERGE (rt:ResourceType {name: $type})
+            CREATE (rule)-[:ALLOWS_RESOURCE_TYPE {quantity: $quantity,
+                group: $group}]->(rt)
+            """, Map.of("type", typeName, "group", group, "quantity", quantity));
+    }
+
+    /** Releases the resource as closing the incident does, keeping the history. */
+    void release(String resourceId, String incidentId) {
+        run("""
+            MATCH (r:Resource {id: $resourceId})
+                  -[a:ASSIGNED_TO]->(:Incident {id: $incidentId})
+            SET r.available = true,
+                a.releasedAt = datetime()
+            """, Map.of("resourceId", resourceId, "incidentId", incidentId));
+    }
+
     long count(String cypher, Map<String, Object> parameters) {
         return neo4jClient.query(cypher)
                 .bindAll(parameters)
