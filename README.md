@@ -76,10 +76,10 @@ arrancar. Para comprobar que está levantada: `GET /actuator/health`.
 Los errores se devuelven en formato Problem Details (RFC 9457).
 
 La lista de incidentes admite los filtros `status` (`ACTIVE`, `CLOSED`),
-`type`, `source` (`MANUAL`, `FIRMS`…), `zoneCode` y un intervalo `from`/`to`
-(ISO 8601, por ejemplo `2026-03-21T00:00:00Z`), que selecciona los incidentes
-activos en algún momento del intervalo: los que empezaron antes de `to` y no
-habían terminado antes de `from` (un incidente abierto no ha terminado; uno
+`type`, `source` (`MANUAL`, `FIRMS`, `SENSOR`), `zoneCode` y un intervalo
+`from`/`to` (ISO 8601, por ejemplo `2026-03-21T00:00:00Z`), que selecciona
+los incidentes activos en algún momento del intervalo: los que empezaron antes
+de `to` y no habían terminado antes de `from` (un incidente abierto no ha terminado; uno
 cerrado termina al cerrarse, `closedAt`). Se ordena por la última detección, la
 más reciente primero, y se pagina con `page` (desde 0) y `size` (20 por
 defecto, como mucho 100). Ver [`http/consultas.http`](http/consultas.http).
