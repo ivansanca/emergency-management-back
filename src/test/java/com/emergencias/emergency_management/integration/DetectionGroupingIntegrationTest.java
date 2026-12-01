@@ -145,6 +145,34 @@ class DetectionGroupingIntegrationTest {
     }
 
     @Test
+    void sensorAlarmNearAHotspotJoinsItLikeAnotherHotspot() {
+        save(hotspot("H-1", 0, NOW));
+
+        IncidentSaveResult alarm = save(event("S-1", "FOREST_FIRE", 0,
+                LATITUDE + ONE_KM, LONGITUDE, NOW.plusSeconds(600), IncidentSource.SENSOR));
+
+        assertTrue(alarm.grouped());
+        assertEquals("H-1", alarm.incident().getId());
+        assertEquals(1, incidents());
+        // The detection keeps its own origin inside the satellite's incident.
+        assertEquals(1, graph.count("""
+                MATCH (:Detection {id: 'S-1', source: 'SENSOR'})
+                      -[:DETECTION_OF]->(:Incident {id: 'H-1'})
+                RETURN count(*)
+                """, Map.of()));
+    }
+
+    @Test
+    void hotspotNearASensorAlarmJoinsIt() {
+        save(event("S-1", "FOREST_FIRE", 0, LATITUDE, LONGITUDE, NOW, IncidentSource.SENSOR));
+
+        IncidentSaveResult hotspot = save(hotspot("H-1", ONE_KM, NOW));
+
+        assertTrue(hotspot.grouped());
+        assertEquals("S-1", hotspot.incident().getId());
+    }
+
+    @Test
     void hotspotJoinsTheNearestOfTwoIncidents() {
         save(hotspot("H-1", 0, NOW));
         save(hotspot("H-2", 3 * ONE_KM, NOW));
@@ -232,7 +260,7 @@ class DetectionGroupingIntegrationTest {
 
     private static IncidentEvent sensor(String id, double northOffset) {
         return event(id, "STRUCTURE_FIRE", 1, LATITUDE + northOffset, LONGITUDE,
-                NOW, IncidentSource.SIMULATOR);
+                NOW, IncidentSource.SENSOR);
     }
 
     private static IncidentEvent event(String id, String type, int severity,

@@ -88,12 +88,18 @@ class IncidentFlowIntegrationTest {
     }
 
     private void publishAutomatic(String id, String zoneCode) throws Exception {
+        publishAutomatic(id, zoneCode, IncidentSource.FIRMS);
+    }
+
+    private void publishAutomatic(String id, String zoneCode, IncidentSource source)
+            throws Exception {
+
         IncidentEvent event = IncidentEvent.builder()
                 .id(id)
                 .type("FOREST_FIRE")
                 .severity(2)
                 .zoneCode(zoneCode)
-                .source(IncidentSource.FIRMS)
+                .source(source)
                 .description("Integration test")
                 .build();
 
@@ -187,6 +193,20 @@ class IncidentFlowIntegrationTest {
         reader.awaitFirst(KafkaTopics.INCIDENT_CREATED, id);
         assertEquals(1, graph.count(
                 "MATCH (i:Incident {id: $id}) RETURN count(i)",
+                Map.of("id", id)));
+    }
+
+    @Test
+    void sensorAlarmIsRegisteredFromTheAutomaticTopicWithItsOrigin() throws Exception {
+        String id = newId();
+
+        publishAutomatic(id, TestGraph.ORIGIN_ZONE, IncidentSource.SENSOR);
+
+        JsonNode created =
+                json(reader.awaitFirst(KafkaTopics.INCIDENT_CREATED, id));
+        assertEquals("SENSOR", created.get("payload").get("source").asString());
+        assertEquals(1, graph.count(
+                "MATCH (i:Incident {id: $id, source: 'SENSOR'}) RETURN count(i)",
                 Map.of("id", id)));
     }
 
