@@ -110,6 +110,25 @@ final class TestGraph {
                 "severity", severity));
     }
 
+    /**
+     * A second rule, for forest fires of severity 3: 1 rural engine and 2
+     * water tenders. Not part of {@link #reset()}: other tests rely on
+     * severity 3 having no rule.
+     */
+    void severeRule() {
+        run("""
+            MATCH (rural:ResourceType {name: 'RURAL_ENGINE'})
+            MATCH (tender:ResourceType {name: 'WATER_TENDER'})
+            CREATE (rule:DecisionRule {id: 'RULE-TEST-3', name: 'Regla grave',
+                description: 'Regla grave.', incidentType: 'FOREST_FIRE',
+                minSeverity: 3, maxSeverity: 3, priority: 100, active: true})
+            CREATE (rule)-[:ALLOWS_RESOURCE_TYPE {quantity: 1,
+                group: 'ENGINES'}]->(rural)
+            CREATE (rule)-[:ALLOWS_RESOURCE_TYPE {quantity: 2,
+                group: 'WATER_TENDER'}]->(tender)
+            """, Map.of());
+    }
+
     /** One more available rural engine, based in the given zone. */
     void ruralEngine(String resourceId, String zoneCode) {
         run("""

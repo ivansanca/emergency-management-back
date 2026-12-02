@@ -28,15 +28,7 @@ public final class IncidentEventValidator {
                     "Los datos del incidente no son válidos");
         }
 
-        if (event.getSeverity() == null) {
-            throw new InvalidIncidentEventException(
-                    "Hay que indicar la gravedad del incidente");
-        }
-
-        if (event.getSeverity() < 0 || event.getSeverity() > 4) {
-            throw new InvalidIncidentEventException(
-                    "La gravedad debe estar entre 0 y 4");
-        }
+        requireValidSeverity(event.getSeverity());
 
         if (event.getSchemaVersion() != null
                 && event.getSchemaVersion() != IncidentEvent.CURRENT_SCHEMA_VERSION) {
@@ -60,6 +52,23 @@ public final class IncidentEventValidator {
                 event.getLatitude(), event.getLongitude())) {
             throw new InvalidIncidentEventException(
                     "Las coordenadas están fuera de Cantabria");
+        }
+    }
+
+    /**
+     * Severity present and within the widest scale of any type. Shared with
+     * the change of severity of an incident, so that both accept the same
+     * values; whether a rule covers it is checked apart, against the graph.
+     */
+    public static void requireValidSeverity(Integer severity) {
+        if (severity == null) {
+            throw new InvalidIncidentEventException(
+                    "Hay que indicar la gravedad del incidente");
+        }
+
+        if (severity < 0 || severity > 4) {
+            throw new InvalidIncidentEventException(
+                    "La gravedad debe estar entre 0 y 4");
         }
     }
 

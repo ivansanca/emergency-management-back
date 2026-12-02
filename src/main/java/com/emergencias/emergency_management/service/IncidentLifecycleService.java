@@ -2,7 +2,9 @@ package com.emergencias.emergency_management.service;
 
 import com.emergencias.emergency_management.dto.AssignmentResponse;
 import com.emergencias.emergency_management.dto.CloseIncidentResponse;
+import com.emergencias.emergency_management.dto.DecisionResponse;
 import com.emergencias.emergency_management.dto.DetectionAddedResponse;
+import com.emergencias.emergency_management.dto.SeverityChangeResponse;
 import com.emergencias.emergency_management.exception.ConflictException;
 import com.emergencias.emergency_management.exception.InvalidRequestException;
 import com.emergencias.emergency_management.exception.NotFoundException;
@@ -25,7 +27,8 @@ import java.util.UUID;
 
 /**
  * Decisions an operator takes on an incident: assigning resources, adding a
- * report to it and closing it. The system recommends; a person decides.
+ * report to it, changing its severity and closing it. The system recommends;
+ * a person decides.
  */
 @Service
 @RequiredArgsConstructor
@@ -35,6 +38,7 @@ public class IncidentLifecycleService {
     private final IncidentRepository incidentRepository;
     private final ResourceRepository resourceRepository;
     private final DecisionService decisionService;
+    private final IncidentGraphService incidentGraphService;
     private final IncidentNotificationProducer incidentNotificationProducer;
 
     @Transactional
@@ -160,6 +164,63 @@ public class IncidentLifecycleService {
                 .detectionId(detectionId)
                 .detectionCount(detectionCount == null ? 0 : detectionCount)
                 .added(true)
+                .build();
+    }
+
+    /**
+     * Sets the severity an operator has assessed. Automatic sources register
+     * incidents with the lowest severity of their type (a satellite or a
+     * sensor cannot judge it), so this is how the recommendation reaches the
+     * rule the incident really needs.
+     * <p>
+     * The value must be one a new incident of the same type could have: a
+     * severity of its scale with an active rule. The change takes the lock of
+     * the incident before reading its status, as closing does, so it cannot
+     * interleave with a close.
+     * <p>
+     * The recommendation is computed again within the transaction, so it
+     * already sees the new severity and discounts the resources assigned, and
+     * it is published to {@code incident-recommendation} only after the
+     * commit. Asking for the severity it already has changes and publishes
+     * nothing.
+     */
+    @Transactional
+    public SeverityChangeResponse changeSeverity(String incidentId, Integer severity) {
+
+        IncidentEventValidator.requireValidSeverity(severity);
+
+        Incident incident = findIncident(incidentId);
+
+        if (incident.isClosed()) {
+            throw new ConflictException(
+                    "El incidente " + incidentId + " está cerrado");
+        }
+
+        incidentGraphService.requireApplicableRule(incident.getType(), severity);
+
+        // The status read above may be stale: the update checks it again
+        // under the lock, and a close that won the race leaves it empty.
+        int previousSeverity = incidentRepository
+                .changeSeverity(incidentId, severity)
+                .orElseThrow(() -> new ConflictException(
+                        "El incidente " + incidentId + " está cerrado"));
+
+        boolean changed = previousSeverity != severity;
+        DecisionResponse recommendation = decisionService.recommend(incidentId);
+
+        if (changed) {
+            log.info("Gravedad del incidente {} cambiada de {} a {}",
+                    incidentId, previousSeverity, severity);
+            incidentNotificationProducer.incidentRecommendation(recommendation);
+        }
+
+        return SeverityChangeResponse.builder()
+                .incident(incidentRepository.findSummary(incidentId)
+                        .orElseThrow(() -> new NotFoundException(
+                                "No existe el incidente " + incidentId)))
+                .previousSeverity(previousSeverity)
+                .changed(changed)
+                .recommendation(recommendation)
                 .build();
     }
 

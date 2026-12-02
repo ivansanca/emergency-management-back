@@ -2,9 +2,11 @@ package com.emergencias.emergency_management.api;
 
 import com.emergencias.emergency_management.api.dto.AssignmentRequest;
 import com.emergencias.emergency_management.api.dto.DetectionRequest;
+import com.emergencias.emergency_management.api.dto.SeverityRequest;
 import com.emergencias.emergency_management.dto.AssignmentResponse;
 import com.emergencias.emergency_management.dto.CloseIncidentResponse;
 import com.emergencias.emergency_management.dto.DetectionAddedResponse;
+import com.emergencias.emergency_management.dto.SeverityChangeResponse;
 import com.emergencias.emergency_management.service.IncidentLifecycleService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -14,7 +16,7 @@ import org.springframework.web.bind.annotation.*;
 
 /**
  * REST endpoints for the decisions an operator takes on an incident: assigning
- * resources, adding a report to it and closing it.
+ * resources, adding a report to it, changing its severity and closing it.
  */
 @RestController
 @RequestMapping("/api/incidents")
@@ -52,6 +54,20 @@ public class IncidentLifecycleController {
         return ResponseEntity
                 .status(response.isAdded() ? HttpStatus.CREATED : HttpStatus.OK)
                 .body(response);
+    }
+
+    /**
+     * Sets the severity assessed by an operator. Answers 200 with the
+     * incident and its recommendation for the new severity, also when the
+     * severity was already that one ({@code changed=false}).
+     */
+    @PatchMapping("/{incidentId}/severity")
+    public SeverityChangeResponse changeSeverity(
+            @PathVariable String incidentId,
+            @RequestBody SeverityRequest request) {
+
+        return incidentLifecycleService.changeSeverity(
+                incidentId, request.getSeverity());
     }
 
     @PostMapping("/{incidentId}/close")

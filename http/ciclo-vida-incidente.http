@@ -18,5 +18,18 @@ Content-Type: application/json
 
 { "resourceId": "RESOURCE_ID" }
 
-### 5. Cerrar el incidente -> libera sus recursos
+### 5. Subir la gravedad (p. ej. un incendio forestal de IGP 0 a IGP 2) -> 200 con la nueva recomendación,
+###    que descuenta lo asignado; se publica también en incident-recommendation
+PATCH http://localhost:8080/api/incidents/INCIDENT_ID/severity
+Content-Type: application/json
+
+{ "severity": 2 }
+
+### 6. Cerrar el incidente -> libera sus recursos
 POST http://localhost:8080/api/incidents/INCIDENT_ID/close
+
+### 7. Cambiar la gravedad de un incidente cerrado -> 409 Conflict
+PATCH http://localhost:8080/api/incidents/INCIDENT_ID/severity
+Content-Type: application/json
+
+{ "severity": 3 }
