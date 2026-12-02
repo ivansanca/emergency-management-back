@@ -112,12 +112,20 @@ public class IncidentGraphService {
      * emergency only need new rules.
      */
     public void requireApplicableRule(IncidentEvent event) {
-        if (!decisionRuleRepository.existsActiveRule(
-                event.getType(), event.getSeverity())) {
+        requireApplicableRule(event.getType(), event.getSeverity());
+    }
+
+    /**
+     * Same check for a type and a severity, used when an operator changes the
+     * severity of an incident: the new value must be one a new incident of
+     * that type could have.
+     */
+    public void requireApplicableRule(String type, int severity) {
+        if (!decisionRuleRepository.existsActiveRule(type, severity)) {
 
             throw new InvalidIncidentEventException(
-                    "No hay ninguna regla activa para " + event.getType()
-                            + " con gravedad " + event.getSeverity());
+                    "No hay ninguna regla activa para " + type
+                            + " con gravedad " + severity);
         }
     }
 

@@ -289,4 +289,51 @@ class ApiIntegrationTest {
         assertEquals(409, second.statusCode());
         assertTrue(detail(second).contains("no está disponible"));
     }
+
+    // ---- PATCH /api/incidents/{id}/severity ----
+
+    private HttpResponse<String> patchSeverity(String incidentId, String body)
+            throws IOException, InterruptedException {
+
+        return client.send(
+                HttpRequest.newBuilder(uri("/api/incidents/" + incidentId + "/severity"))
+                        .header("Content-Type", "application/json")
+                        .method("PATCH", HttpRequest.BodyPublishers.ofString(body))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void severityChangeAnswersWithTheIncidentAndItsNewRecommendation() throws Exception {
+        new TestGraph(neo4jClient).severeRule();
+
+        HttpResponse<String> response = patchSeverity(TestGraph.INCIDENT_ID, "{\"severity\": 3}");
+
+        assertEquals(200, response.statusCode());
+        JsonNode body = jsonMapper.readTree(response.body());
+        assertTrue(body.get("changed").asBoolean());
+        assertEquals(2, body.get("previousSeverity").asInt());
+        assertEquals(3, body.get("incident").get("severity").asInt());
+        assertTrue(body.get("recommendation").get("ruleApplied").asString().startsWith("Regla grave"));
+    }
+
+    @Test
+    void severityChangeErrorsAreProblemDetailsInSpanish() throws Exception {
+        HttpResponse<String> missing = patchSeverity(TestGraph.INCIDENT_ID, "{}");
+        assertEquals(400, missing.statusCode());
+        assertEquals("Hay que indicar la gravedad del incidente", detail(missing));
+
+        HttpResponse<String> noRule = patchSeverity(TestGraph.INCIDENT_ID, "{\"severity\": 4}");
+        assertEquals(400, noRule.statusCode());
+        assertEquals("No hay ninguna regla activa para FOREST_FIRE con gravedad 4", detail(noRule));
+
+        HttpResponse<String> unknown = patchSeverity("NO-EXISTE", "{\"severity\": 2}");
+        assertEquals(404, unknown.statusCode());
+        assertEquals("No existe el incidente NO-EXISTE", detail(unknown));
+
+        post("/api/incidents/" + TestGraph.INCIDENT_ID + "/close", "");
+        HttpResponse<String> closed = patchSeverity(TestGraph.INCIDENT_ID, "{\"severity\": 2}");
+        assertEquals(409, closed.statusCode());
+        assertEquals("El incidente " + TestGraph.INCIDENT_ID + " está cerrado", detail(closed));
+    }
 }

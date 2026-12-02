@@ -54,6 +54,32 @@ public interface IncidentRepository
             @Param("incidentId") String incidentId);
 
     /**
+     * Sets the severity of an open incident and returns the previous one, or
+     * empty when the incident is closed.
+     * <p>
+     * Like closing, it takes the write lock of the incident before reading its
+     * status, so a change and a close that arrive together run one after the
+     * other: if the close goes first, the change sees the incident closed and
+     * does nothing; if the change goes first, the close finds it with the new
+     * severity.
+     */
+    @Query("""
+        MATCH (i:Incident {id: $incidentId})
+        SET i._lock = true
+        REMOVE i._lock
+
+        WITH i
+        WHERE coalesce(i.status, 'ACTIVE') <> 'CLOSED'
+        WITH i, i.severity AS previousSeverity
+        SET i.severity = $severity
+
+        RETURN previousSeverity
+        """)
+    Optional<Integer> changeSeverity(
+            @Param("incidentId") String incidentId,
+            @Param("severity") int severity);
+
+    /**
      * Records that Kafka has confirmed the {@code incident-created}
      * notification of the incident.
      */

@@ -68,6 +68,7 @@ arrancar. Para comprobar que está levantada: `GET /actuator/health`.
 | GET    | `/api/incidents/{id}`                        | Detalle: el incidente, sus detecciones y sus asignaciones |
 | GET    | `/api/incidents/{id}/recommendations`        | Recursos recomendados para el incidente                 |
 | POST   | `/api/incidents/{id}/assignments`            | Asigna un recurso (`{"resourceId": "..."}`)             |
+| PATCH  | `/api/incidents/{id}/severity`               | Cambia la gravedad (`{"severity": 2}`) y recalcula la recomendación |
 | POST   | `/api/incidents/{id}/close`                  | Cierra el incidente y libera sus recursos               |
 | POST   | `/api/resources`                             | Da de alta un recurso                                   |
 | GET    | `/api/resources`                             | Recursos; filtros `zoneCode`, `type` y `available`      |
@@ -109,8 +110,30 @@ curl -X POST http://localhost:8080/api/incidents \
 ```
 
 En [`http/ciclo-vida-incidente.http`](http/ciclo-vida-incidente.http) hay el
-ciclo completo (recomendación, asignación y cierre) listo para lanzar desde el
+ciclo completo (recomendación, asignación, cambio de gravedad y cierre) listo para lanzar desde el
 IDE.
+
+### Gravedad
+
+Los focos del satélite y las alarmas de sensores entran con la gravedad mínima
+de su tipo: IGP 0 para `FOREST_FIRE` y nivel 1 para `STRUCTURE_FIRE`. Un satélite
+o un sensor no pueden valorar la gravedad, así que la ajusta el operador con
+`PATCH /api/incidents/{id}/severity`.
+
+- **Validación.** La nueva gravedad tiene que ser una que podría tener un
+  incidente nuevo de ese tipo: entre 0 y 4 y con una regla activa. Si no, da
+  400. Da 404 si el incidente no existe y 409 si está cerrado.
+- **Cambio y cierre a la vez.** El cambio toma el bloqueo del incidente antes de
+  comprobar su estado, como asignar y cerrar. Si llegan a la vez un cambio y un
+  cierre, se ejecutan uno detrás de otro.
+- **Respuesta.** Devuelve el incidente y la recomendación para la nueva
+  gravedad, que ya descuenta los recursos asignados. Tras confirmar el cambio,
+  publica esa recomendación en `incident-recommendation`, con el mismo formato
+  que al dar de alta.
+- **Misma gravedad.** Si es la que ya tenía, responde 200 con `changed=false`
+  y no cambia ni publica nada.
+
+Ver [`http/ciclo-vida-incidente.http`](http/ciclo-vida-incidente.http).
 
 ## Topics de Kafka
 

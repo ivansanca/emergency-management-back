@@ -1,6 +1,10 @@
 package com.emergencias.emergency_management.service;
 
+import com.emergencias.emergency_management.dto.DecisionResponse;
 import com.emergencias.emergency_management.dto.DetectionAddedResponse;
+import com.emergencias.emergency_management.dto.IncidentSummary;
+import com.emergencias.emergency_management.dto.SeverityChangeResponse;
+import com.emergencias.emergency_management.exception.InvalidIncidentEventException;
 import com.emergencias.emergency_management.exception.InvalidRequestException;
 import com.emergencias.emergency_management.exception.NotFoundException;
 import com.emergencias.emergency_management.dto.AssignmentResponse;
@@ -9,6 +13,7 @@ import com.emergencias.emergency_management.exception.ConflictException;
 import com.emergencias.emergency_management.messaging.producer.IncidentNotificationProducer;
 import com.emergencias.emergency_management.model.EmergencyResource;
 import com.emergencias.emergency_management.model.Incident;
+import com.emergencias.emergency_management.model.IncidentSource;
 import com.emergencias.emergency_management.model.IncidentStatus;
 import com.emergencias.emergency_management.model.ResourceType;
 import com.emergencias.emergency_management.model.Zone;
@@ -32,7 +37,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -48,6 +55,9 @@ class IncidentLifecycleServiceTest {
 
     @Mock
     private DecisionService decisionService;
+
+    @Mock
+    private IncidentGraphService incidentGraphService;
 
     @Mock
     private IncidentNotificationProducer incidentNotificationProducer;
@@ -279,5 +289,109 @@ class IncidentLifecycleServiceTest {
         verify(incidentRepository, never())
                 .closeAndReleaseResources(anyString());
         verify(incidentNotificationProducer, never()).incidentClosed(any());
+    }
+
+    // ---- Change of severity ----
+
+    private static final DecisionResponse RECOMMENDATION = DecisionResponse.builder()
+            .incidentId("incident-1").incidentType("FIRE").severity(4)
+            .ruleApplied("Rule 4").recommendations(List.of()).shortfalls(List.of())
+            .build();
+
+    private static IncidentSummary summary(int severity) {
+        return new IncidentSummary("incident-1", "FIRE", severity,
+                IncidentStatus.ACTIVE, IncidentSource.FIRMS, null, "39014", "Cabuérniga",
+                43.2265, -4.3016, REPORTED_AT, REPORTED_AT, REPORTED_AT, null, 1, 0);
+    }
+
+    @Test
+    void newSeverityIsSavedAndItsRecommendationPublished() {
+        when(incidentRepository.findById("incident-1"))
+                .thenReturn(Optional.of(incident(IncidentStatus.ACTIVE)));
+        when(incidentRepository.changeSeverity("incident-1", 4)).thenReturn(Optional.of(3));
+        when(decisionService.recommend("incident-1")).thenReturn(RECOMMENDATION);
+        when(incidentRepository.findSummary("incident-1")).thenReturn(Optional.of(summary(4)));
+
+        SeverityChangeResponse response = incidentLifecycleService.changeSeverity("incident-1", 4);
+
+        verify(incidentGraphService).requireApplicableRule("FIRE", 4);
+        verify(incidentNotificationProducer).incidentRecommendation(RECOMMENDATION);
+        assertTrue(response.isChanged());
+        assertEquals(3, response.getPreviousSeverity());
+        assertEquals(4, response.getIncident().severity());
+        assertEquals("Rule 4", response.getRecommendation().getRuleApplied());
+    }
+
+    @Test
+    void sameSeverityChangesAndPublishesNothing() {
+        when(incidentRepository.findById("incident-1"))
+                .thenReturn(Optional.of(incident(IncidentStatus.ACTIVE)));
+        when(incidentRepository.changeSeverity("incident-1", 3)).thenReturn(Optional.of(3));
+        when(decisionService.recommend("incident-1")).thenReturn(RECOMMENDATION);
+        when(incidentRepository.findSummary("incident-1")).thenReturn(Optional.of(summary(3)));
+
+        SeverityChangeResponse response = incidentLifecycleService.changeSeverity("incident-1", 3);
+
+        assertFalse(response.isChanged());
+        assertEquals(3, response.getPreviousSeverity());
+        verify(incidentNotificationProducer, never()).incidentRecommendation(any());
+    }
+
+    @Test
+    void missingOrOutOfScaleSeverityIsInvalid() {
+        assertEquals("Hay que indicar la gravedad del incidente", assertThrows(
+                InvalidIncidentEventException.class,
+                () -> incidentLifecycleService.changeSeverity("incident-1", null)).getMessage());
+        assertEquals("La gravedad debe estar entre 0 y 4", assertThrows(
+                InvalidIncidentEventException.class,
+                () -> incidentLifecycleService.changeSeverity("incident-1", 5)).getMessage());
+
+        verifyNoInteractions(incidentRepository, incidentGraphService, incidentNotificationProducer);
+    }
+
+    @Test
+    void severityWithoutAnActiveRuleIsInvalidAndNothingChanges() {
+        when(incidentRepository.findById("incident-1"))
+                .thenReturn(Optional.of(incident(IncidentStatus.ACTIVE)));
+        doThrow(new InvalidIncidentEventException("No hay ninguna regla activa"))
+                .when(incidentGraphService).requireApplicableRule("FIRE", 0);
+
+        assertThrows(InvalidIncidentEventException.class,
+                () -> incidentLifecycleService.changeSeverity("incident-1", 0));
+
+        verify(incidentRepository, never()).changeSeverity(anyString(), anyInt());
+        verify(incidentNotificationProducer, never()).incidentRecommendation(any());
+    }
+
+    @Test
+    void severityOfAnUnknownIncidentIsNotFound() {
+        when(incidentRepository.findById("incident-1")).thenReturn(Optional.empty());
+
+        assertThrows(NotFoundException.class,
+                () -> incidentLifecycleService.changeSeverity("incident-1", 2));
+    }
+
+    @Test
+    void severityOfAClosedIncidentIsAConflict() {
+        when(incidentRepository.findById("incident-1"))
+                .thenReturn(Optional.of(incident(IncidentStatus.CLOSED)));
+
+        assertThrows(ConflictException.class,
+                () -> incidentLifecycleService.changeSeverity("incident-1", 2));
+
+        verify(incidentRepository, never()).changeSeverity(anyString(), anyInt());
+        verifyNoInteractions(incidentGraphService);
+    }
+
+    @Test
+    void severityOfAnIncidentClosedMeanwhileIsAConflict() {
+        when(incidentRepository.findById("incident-1"))
+                .thenReturn(Optional.of(incident(IncidentStatus.ACTIVE)));
+        when(incidentRepository.changeSeverity("incident-1", 2)).thenReturn(Optional.empty());
+
+        assertThrows(ConflictException.class,
+                () -> incidentLifecycleService.changeSeverity("incident-1", 2));
+
+        verifyNoInteractions(decisionService, incidentNotificationProducer);
     }
 }
