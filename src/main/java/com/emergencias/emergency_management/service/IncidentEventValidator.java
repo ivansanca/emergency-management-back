@@ -13,6 +13,10 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public final class IncidentEventValidator {
 
+    /** Lowest and highest severity of any type, IGP 0-3 and levels 1-4. */
+    public static final int MIN_SEVERITY = 0;
+    public static final int MAX_SEVERITY = 4;
+
     static final double MIN_LATITUDE = 42.65;
     static final double MAX_LATITUDE = 43.60;
     static final double MIN_LONGITUDE = -4.95;
@@ -66,7 +70,7 @@ public final class IncidentEventValidator {
                     "Hay que indicar la gravedad del incidente");
         }
 
-        if (severity < 0 || severity > 4) {
+        if (severity < MIN_SEVERITY || severity > MAX_SEVERITY) {
             throw new InvalidIncidentEventException(
                     "La gravedad debe estar entre 0 y 4");
         }

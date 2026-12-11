@@ -10,6 +10,7 @@ sistema recomienda; la asignación y el cierre los decide un operador.
 - Java 21 y Spring Boot 4
 - Neo4j: municipios, carreteras, recursos, reglas e incidentes
 - Kafka: entrada de eventos y notificaciones de salida
+- springdoc-openapi: contrato OpenAPI y Swagger UI
 - Testcontainers para los tests de integración
 
 ## Requisitos
@@ -47,6 +48,12 @@ ejecuta los scripts de [`neo4j`](neo4j) en orden, desde Neo4j Browser o con
 | `04-resources.cypher`      | Vehículos de los parques de bomberos                |
 | `05-detections.cypher`     | Primera detección de los incidentes ya registrados  |
 | `06-closed-at.cypher`      | Fecha de cierre aproximada de los ya cerrados       |
+| `07-type-names.cypher`     | Tipos de incidente (nombre y escala) y nombres en español de los tipos de recurso |
+
+En una base de datos que ya tiene cargados los anteriores, basta con ejecutar
+`07-type-names.cypher`. Crea los nodos `IncidentType`, los enlaza con sus
+reglas (`APPLIES_TO`) y añade `displayName` a los tipos de recurso. Sin él, la
+API registra y recomienda igual, pero los catálogos salen vacíos.
 
 ### 3. Arrancar la aplicación
 
@@ -56,6 +63,25 @@ ejecuta los scripts de [`neo4j`](neo4j) en orden, desde Neo4j Browser o con
 
 La aplicación escucha en http://localhost:8080 y crea los topics de Kafka al
 arrancar. Para comprobar que está levantada: `GET /actuator/health`.
+
+## Documentación de la API (OpenAPI)
+
+| Recurso     | URL                                    |
+|-------------|----------------------------------------|
+| Contrato    | http://localhost:8080/v3/api-docs      |
+| Swagger UI  | http://localhost:8080/swagger-ui.html  |
+
+Cada operación documenta solo los errores que puede devolver, todos en formato
+Problem Details. Los enums (`IncidentStatus`, `IncidentSource`) son esquemas
+con nombre y las fechas son `date-time`, para generar los tipos de la consola
+con openapi-typescript:
+
+```bash
+npx openapi-typescript http://localhost:8080/v3/api-docs -o src/app/core/api/api.d.ts
+```
+
+`./mvnw verify` deja además el contrato en `target/openapi/api-docs.json`, por
+si se quieren generar los tipos sin arrancar la aplicación.
 
 ## API
 
@@ -73,6 +99,8 @@ arrancar. Para comprobar que está levantada: `GET /actuator/health`.
 | POST   | `/api/resources`                             | Da de alta un recurso                                   |
 | GET    | `/api/resources`                             | Recursos; filtros `zoneCode`, `type` y `available`      |
 | GET    | `/api/zones`                                 | Municipios por orden alfabético                         |
+| GET    | `/api/incident-types`                        | Tipos de incidente con reglas activas: nombre, escala y niveles |
+| GET    | `/api/resource-types`                        | Tipos de recurso: nombre en español y si son aéreos     |
 
 Los errores se devuelven en formato Problem Details (RFC 9457).
 
@@ -99,6 +127,27 @@ no liberados): cada uno cubre una sola necesidad de la regla y solo se
 recomienda, o se informa como no cubierto, lo que falta. `ruleApplied` lo
 indica por necesidad, por ejemplo `4 x FOREST_ENGINE/RURAL_ENGINE
 (asignados: 3)`.
+
+`needs` da lo mismo de forma estructurada, una entrada por necesidad de la
+regla: `resourceTypes` (los códigos de los tipos que la cubren), `quantity`
+(cuántos pide la regla), `assigned` (cuántos tiene ya el incidente) y
+`recommendations` (los recursos recomendados para lo que falta).
+`recommendations` y `shortfalls` siguen igual que antes.
+
+### Catálogo
+
+`GET /api/incident-types` devuelve los tipos de incidente que tienen alguna
+regla activa, con su nombre en español, el nombre de su escala (`IGP` o
+`Nivel`) y los niveles válidos ordenados. Cada nivel lleva el nombre y la
+descripción de la regla que se le aplica; una regla que cubre varios niveles
+aparece en cada uno. `GET /api/resource-types` devuelve el código, el nombre en
+español y si el tipo es aéreo. Los nombres salen del grafo
+(`07-type-names.cypher`), no del código.
+
+```bash
+curl http://localhost:8080/api/incident-types
+curl http://localhost:8080/api/resource-types
+```
 
 Ejemplo de incidente (la ubicación se indica con `zoneCode`, con coordenadas o
 con ambos):
@@ -155,6 +204,11 @@ un foco del mismo incendio procesados a la vez no abren dos incidentes.
 
 Las notificaciones usan la clave del incidente, así que las de un mismo
 incidente llegan en orden.
+
+Todas van en un sobre con `schemaVersion` (hoy 1). La versión sube cuando un
+cambio rompe a los consumidores (quitar o renombrar un campo, o cambiar su
+significado), no cuando solo se añaden campos, como `needs` en
+`incident-recommendation`.
 
 ## Tests
 

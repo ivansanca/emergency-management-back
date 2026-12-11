@@ -1,6 +1,7 @@
 package com.emergencias.emergency_management.integration;
 
 import com.emergencias.emergency_management.dto.DecisionResponse;
+import com.emergencias.emergency_management.dto.ResourceNeed;
 import com.emergencias.emergency_management.dto.ResourceRecommendation;
 import com.emergencias.emergency_management.dto.ResourceShortfall;
 import com.emergencias.emergency_management.repository.ResourceRepository;
@@ -8,8 +9,15 @@ import com.emergencias.emergency_management.service.DecisionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.neo4j.core.Neo4jClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,6 +43,12 @@ class RecommendationIntegrationTest {
 
     @Autowired
     private ResourceRepository resourceRepository;
+
+    @Autowired
+    private JsonMapper jsonMapper;
+
+    @Value("${local.server.port}")
+    private int port;
 
     private TestGraph graph;
 
@@ -205,5 +219,131 @@ class RecommendationIntegrationTest {
 
         assertTrue(response.getRecommendations().isEmpty());
         assertTrue(response.getShortfalls().isEmpty());
+        assertTrue(response.getNeeds().isEmpty());
+    }
+
+    // ---- Recommendation grouped by need ----
+
+    private Map<String, ResourceNeed> needs() {
+        return decisionService.recommend(TestGraph.INCIDENT_ID).getNeeds().stream()
+                .collect(Collectors.toMap(
+                        ResourceNeed::getLabel, Function.identity()));
+    }
+
+    private static List<String> idsOf(ResourceNeed need) {
+        return need.getRecommendations().stream()
+                .map(ResourceRecommendation::getResourceId)
+                .toList();
+    }
+
+    @Test
+    void everyRecommendedResourceIsInTheNeedItCovers() {
+        DecisionResponse response =
+                decisionService.recommend(TestGraph.INCIDENT_ID);
+
+        assertEquals(List.of("AERIAL_UNIT", "RURAL_ENGINE", "WATER_TENDER"),
+                response.getNeeds().stream().map(ResourceNeed::getLabel).toList());
+        assertEquals(
+                response.getRecommendations().stream()
+                        .map(ResourceRecommendation::getResourceId)
+                        .sorted().toList(),
+                response.getNeeds().stream()
+                        .flatMap(need -> idsOf(need).stream())
+                        .sorted().toList());
+    }
+
+    @Test
+    void needWithoutEnoughResourcesKeepsTheOnesFound() {
+        ResourceNeed engines = needs().get("RURAL_ENGINE");
+
+        assertEquals(List.of("RURAL_ENGINE"), engines.getResourceTypes());
+        assertEquals(3, engines.getQuantity());
+        assertEquals(0, engines.getAssigned());
+        assertEquals(List.of("ENGINE-ORIGIN", "ENGINE-TARGET"), idsOf(engines));
+    }
+
+    @Test
+    void needThatNothingCanCoverIsEmptyAndReported() {
+        graph.allowInTestRule("COMMAND_UNIT", "COMMAND_UNIT", 1);
+
+        DecisionResponse response =
+                decisionService.recommend(TestGraph.INCIDENT_ID);
+        ResourceNeed command = response.getNeeds().stream()
+                .filter(need -> need.getLabel().equals("COMMAND_UNIT"))
+                .findFirst()
+                .orElseThrow();
+
+        assertEquals(1, command.getQuantity());
+        assertEquals(0, command.getAssigned());
+        assertTrue(command.getRecommendations().isEmpty());
+        assertTrue(shortfallsOf(response).contains("COMMAND_UNIT 0/1"));
+    }
+
+    @Test
+    void needCountsTheResourcesAlreadyAssigned() {
+        graph.ruralEngine("ENGINE-EXTRA", "00002");
+        assign("ENGINE-ORIGIN", TestGraph.INCIDENT_ID);
+
+        ResourceNeed engines = needs().get("RURAL_ENGINE");
+
+        assertEquals(3, engines.getQuantity());
+        assertEquals(1, engines.getAssigned());
+        // Only the two that are missing, the fastest first.
+        assertEquals(List.of("ENGINE-EXTRA", "ENGINE-TARGET"), idsOf(engines));
+    }
+
+    @Test
+    void coveredNeedHasNoRecommendations() {
+        assign("TENDER-PASS", TestGraph.INCIDENT_ID);
+
+        ResourceNeed tender = needs().get("WATER_TENDER");
+
+        assertEquals(1, tender.getQuantity());
+        assertEquals(1, tender.getAssigned());
+        assertTrue(tender.getRecommendations().isEmpty());
+    }
+
+    @Test
+    void aerialNeedRecommendsTheAerialResourceWithoutRoute() {
+        ResourceNeed aerial = needs().get("AERIAL_UNIT");
+
+        assertEquals(List.of("AERIAL_UNIT"), aerial.getResourceTypes());
+        assertEquals(List.of("HELI"), idsOf(aerial));
+        assertNull(aerial.getRecommendations().getFirst().getTravelTimeMinutes());
+        assertTrue(aerial.getRecommendations().getFirst().getRoute().isEmpty());
+    }
+
+    @Test
+    void recommendationOverHttpKeepsTheOldFieldsAndAddsTheNeeds() throws Exception {
+        assign("ENGINE-ORIGIN", TestGraph.INCIDENT_ID);
+
+        HttpResponse<String> response = HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create("http://localhost:" + port
+                        + "/api/incidents/" + TestGraph.INCIDENT_ID + "/recommendations"))
+                        .GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, response.statusCode(), response.body());
+        JsonNode body = jsonMapper.readTree(response.body());
+        assertEquals(3, body.get("recommendations").size());
+        assertEquals(1, body.get("shortfalls").size());
+
+        JsonNode engines = body.get("needs").get(1);
+        assertEquals("RURAL_ENGINE", engines.get("label").asString());
+        assertEquals("RURAL_ENGINE", engines.get("resourceTypes").get(0).asString());
+        assertEquals(3, engines.get("quantity").asInt());
+        assertEquals(1, engines.get("assigned").asInt());
+        assertEquals("ENGINE-TARGET",
+                engines.get("recommendations").get(0).get("resourceId").asString());
+    }
+
+    @Test
+    void needWithSeveralTypesListsEachCode() {
+        graph.allowInTestRule("FOREST_ENGINE", "ENGINES", 3);
+
+        ResourceNeed engines = needs().get("FOREST_ENGINE/RURAL_ENGINE");
+
+        assertEquals(List.of("FOREST_ENGINE", "RURAL_ENGINE"),
+                engines.getResourceTypes());
     }
 }

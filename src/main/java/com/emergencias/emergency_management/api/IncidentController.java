@@ -1,12 +1,19 @@
 package com.emergencias.emergency_management.api;
 
+import com.emergencias.emergency_management.api.doc.NearbyIncidentProblemResponse;
 import com.emergencias.emergency_management.api.dto.IncidentAcceptedResponse;
+import com.emergencias.emergency_management.config.OpenApiConfig;
 import com.emergencias.emergency_management.exception.NearbyIncidentException;
 import com.emergencias.emergency_management.messaging.event.IncidentEvent;
 import com.emergencias.emergency_management.messaging.producer.IncidentProducer;
 import com.emergencias.emergency_management.model.IncidentSource;
 import com.emergencias.emergency_management.service.IncidentEventValidator;
 import com.emergencias.emergency_management.service.IncidentGraphService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -36,12 +43,24 @@ import java.util.UUID;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/incidents")
+@Tag(name = "Alta de incidentes", description = "Avisos registrados por un operador.")
 public class IncidentController {
 
     private final IncidentProducer incidentProducer;
     private final IncidentGraphService incidentGraphService;
 
     @PostMapping
+    @Operation(operationId = "createIncident",
+            summary = "Registra un incidente: lo publica en Kafka y responde cuando Kafka lo confirma")
+    @ApiResponse(responseCode = "202",
+            description = "Aceptado; el incidente se registra de forma asíncrona con el id devuelto")
+    @ApiResponse(responseCode = "400",
+            description = "Datos no válidos, ubicación desconocida o sin regla activa para el tipo y la gravedad")
+    @ApiResponse(responseCode = "409",
+            description = "Hay un incidente abierto del mismo tipo cerca. Si es otra emergencia, "
+                    + "se repite con confirmNew=true; si es la misma, se añade el aviso a ese incidente",
+            content = @Content(mediaType = OpenApiConfig.PROBLEM_MEDIA_TYPE,
+                    schema = @Schema(implementation = NearbyIncidentProblemResponse.class)))
     public ResponseEntity<IncidentAcceptedResponse> create(
             @Valid @RequestBody IncidentEvent event,
             @RequestParam(defaultValue = "false") boolean confirmNew) {
