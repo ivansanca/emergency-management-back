@@ -14,6 +14,9 @@ import java.util.Map;
  * The test rule asks for 3 rural engines, 1 water tender and 1 aerial unit
  * for forest fires of severity 2. Only two engines can be dispatched: one is
  * busy, one is behind a closed road and one is beyond the time limit.
+ * <p>
+ * As {@code 07-type-names.cypher} does, the forest fire type is a node linked
+ * to the rule, and the resource types have their Spanish names.
  */
 final class TestGraph {
 
@@ -53,13 +56,20 @@ final class TestGraph {
             CREATE (origin)-[:CONNECTS_TO {distanceKm: 80.0,
                 travelTimeMinutes: 70.0, active: true}]->(far)
 
-            CREATE (rural:ResourceType {name: 'RURAL_ENGINE'})
-            CREATE (tender:ResourceType {name: 'WATER_TENDER'})
-            CREATE (aerial:ResourceType {name: 'AERIAL_UNIT', aerial: true})
+            CREATE (rural:ResourceType {name: 'RURAL_ENGINE',
+                                        displayName: 'Autobomba rural'})
+            CREATE (tender:ResourceType {name: 'WATER_TENDER',
+                                         displayName: 'Autobomba nodriza'})
+            CREATE (aerial:ResourceType {name: 'AERIAL_UNIT', aerial: true,
+                                         displayName: 'Medio aéreo'})
+
+            CREATE (forest:IncidentType {code: 'FOREST_FIRE',
+                                         name: 'Incendio forestal', scale: 'IGP'})
 
             CREATE (rule:DecisionRule {id: 'RULE-TEST', name: 'Regla de prueba',
                 description: 'Regla de prueba.', incidentType: 'FOREST_FIRE',
                 minSeverity: 2, maxSeverity: 2, priority: 100, active: true})
+            CREATE (rule)-[:APPLIES_TO]->(forest)
             CREATE (rule)-[:ALLOWS_RESOURCE_TYPE {quantity: 3,
                 group: 'ENGINES'}]->(rural)
             CREATE (rule)-[:ALLOWS_RESOURCE_TYPE {quantity: 1,
@@ -119,9 +129,11 @@ final class TestGraph {
         run("""
             MATCH (rural:ResourceType {name: 'RURAL_ENGINE'})
             MATCH (tender:ResourceType {name: 'WATER_TENDER'})
+            MATCH (forest:IncidentType {code: 'FOREST_FIRE'})
             CREATE (rule:DecisionRule {id: 'RULE-TEST-3', name: 'Regla grave',
                 description: 'Regla grave.', incidentType: 'FOREST_FIRE',
                 minSeverity: 3, maxSeverity: 3, priority: 100, active: true})
+            CREATE (rule)-[:APPLIES_TO]->(forest)
             CREATE (rule)-[:ALLOWS_RESOURCE_TYPE {quantity: 1,
                 group: 'ENGINES'}]->(rural)
             CREATE (rule)-[:ALLOWS_RESOURCE_TYPE {quantity: 2,
@@ -162,6 +174,11 @@ final class TestGraph {
             SET r.available = true,
                 a.releasedAt = datetime()
             """, Map.of("resourceId", resourceId, "incidentId", incidentId));
+    }
+
+    /** Runs any Cypher, for the setup that only one test needs. */
+    void run(String cypher) {
+        run(cypher, Map.of());
     }
 
     long count(String cypher, Map<String, Object> parameters) {

@@ -1,6 +1,7 @@
 ### Ciclo de vida de un incidente (sustituye los ids por los de tu grafo)
 
-### 1. Recomendación inicial
+### 1. Recomendación inicial: needs agrupa los recursos por necesidad de la regla
+###    (cuántos pide, cuántos tiene ya asignados y los recomendados para lo que falta)
 GET http://localhost:8080/api/incidents/INCIDENT_ID/recommendations
 
 ### 2. Asignar uno de los recursos recomendados
@@ -9,7 +10,8 @@ Content-Type: application/json
 
 { "resourceId": "RESOURCE_ID" }
 
-### 3. La recomendación descuenta el recurso asignado y propone solo lo que falta
+### 3. La recomendación descuenta el recurso asignado y propone solo lo que falta:
+###    en needs, su necesidad aparece con assigned: 1
 GET http://localhost:8080/api/incidents/INCIDENT_ID/recommendations
 
 ### 4. Asignar el mismo recurso otra vez -> 409 Conflict

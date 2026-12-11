@@ -20,3 +20,12 @@ GET http://localhost:8080/api/resources?available=false
 
 ### Municipios
 GET http://localhost:8080/api/zones
+
+### Catálogo: tipos de incidente con su escala y sus niveles (requiere neo4j/07-type-names.cypher)
+GET http://localhost:8080/api/incident-types
+
+### Catálogo: tipos de recurso con su nombre en español y si son aéreos
+GET http://localhost:8080/api/resource-types
+
+### Contrato OpenAPI (Swagger UI en http://localhost:8080/swagger-ui.html)
+GET http://localhost:8080/v3/api-docs

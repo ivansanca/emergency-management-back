@@ -2,6 +2,7 @@ package com.emergencias.emergency_management.service;
 
 import com.emergencias.emergency_management.config.DecisionProperties;
 import com.emergencias.emergency_management.dto.DecisionResponse;
+import com.emergencias.emergency_management.dto.ResourceNeed;
 import com.emergencias.emergency_management.dto.ResourceRecommendation;
 import com.emergencias.emergency_management.dto.ResourceShortfall;
 import com.emergencias.emergency_management.exception.NotFoundException;
@@ -19,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -82,6 +84,7 @@ public class DecisionService {
                                     + "de incidente y gravedad.")
                     .recommendations(List.of())
                     .shortfalls(List.of())
+                    .needs(List.of())
                     .build();
         }
 
@@ -116,6 +119,7 @@ public class DecisionService {
 
         Set<String> selectedIds = new HashSet<>();
         List<ResourceShortfall> shortfalls = new ArrayList<>();
+        List<CoveredRequirement> covered = new ArrayList<>();
 
         for (Requirement requirement : requirements) {
             List<ResourceCandidateRow> picked = candidates.stream()
@@ -126,6 +130,7 @@ public class DecisionService {
                     .toList();
 
             picked.forEach(candidate -> selectedIds.add(candidate.id()));
+            covered.add(new CoveredRequirement(requirement, picked));
 
             if (picked.size() < requirement.missing()) {
                 shortfalls.add(ResourceShortfall.builder()
@@ -140,6 +145,16 @@ public class DecisionService {
                 .filter(candidate -> selectedIds.contains(candidate.id()))
                 .map(candidate -> toRecommendation(
                         candidate, selectedRule.ruleName()))
+                .toList();
+
+        // The needs reuse the recommendations of the flat list, so that both
+        // always describe a resource in the same way.
+        Map<String, ResourceRecommendation> recommendationById = new HashMap<>();
+        recommendations.forEach(recommendation -> recommendationById.putIfAbsent(
+                recommendation.getResourceId(), recommendation));
+
+        List<ResourceNeed> needs = covered.stream()
+                .map(need -> toNeed(need, recommendationById))
                 .toList();
 
         String ruleDescription =
@@ -169,6 +184,23 @@ public class DecisionService {
                 .ruleApplied(ruleDescription)
                 .recommendations(recommendations)
                 .shortfalls(shortfalls)
+                .needs(needs)
+                .build();
+    }
+
+    private static ResourceNeed toNeed(
+            CoveredRequirement need,
+            Map<String, ResourceRecommendation> recommendationById) {
+
+        Requirement requirement = need.requirement();
+        return ResourceNeed.builder()
+                .label(requirement.label())
+                .resourceTypes(List.copyOf(requirement.types()))
+                .quantity(requirement.quantity())
+                .assigned(requirement.assigned())
+                .recommendations(need.picked().stream()
+                        .map(candidate -> recommendationById.get(candidate.id()))
+                        .toList())
                 .build();
     }
 
@@ -347,5 +379,10 @@ public class DecisionService {
             return quantity + " x " + label()
                     + (assigned > 0 ? " (asignados: " + assigned + ")" : "");
         }
+    }
+
+    /** A need with the candidates picked for what it is still missing. */
+    private record CoveredRequirement(
+            Requirement requirement, List<ResourceCandidateRow> picked) {
     }
 }

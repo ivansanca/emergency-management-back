@@ -134,6 +134,9 @@ class IncidentFlowIntegrationTest {
                 reader.awaitFirst(KafkaTopics.INCIDENT_RECOMMENDATION, id));
         assertEquals(4,
                 recommendation.get("payload").get("recommendations").size());
+        // The needs only add a field: the message keeps schema version 1.
+        assertEquals(1, recommendation.get("schemaVersion").asInt());
+        assertEquals(3, recommendation.get("payload").get("needs").size());
 
         assertTrue(graph.flag(
                 "MATCH (i:Incident {id: $id}) RETURN i.notified",
