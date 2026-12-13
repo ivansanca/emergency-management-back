@@ -180,6 +180,18 @@ class OpenApiIntegrationTest {
     }
 
     @Test
+    void nearbyIncidentSaysHowItWasFound() {
+        JsonNode nearby = schema("NearbyIncident").get("properties");
+
+        assertEquals("#/components/schemas/NearbyMatch", ref(nearby.get("match")));
+        assertEquals(List.of("DISTANCE", "ZONE"), strings(schema("NearbyMatch").get("enum")));
+        assertTrue(schema("NearbyMatch").get("description").asString().contains("municipio"));
+        assertEquals("string", nearby.at("/zoneName/type").asString());
+        assertEquals(List.of("integer", "null"), strings(nearby.at("/distanceMeters/type")));
+        assertEquals("int64", nearby.at("/distanceMeters/format").asString());
+    }
+
+    @Test
     void eachOperationDocumentsOnlyItsOwnErrors() {
         JsonNode detail = operation("/api/incidents/{incidentId}", "get").get("responses");
         assertEquals(List.of("200", "404", "503"), fieldNames(detail));

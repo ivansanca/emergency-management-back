@@ -88,7 +88,7 @@ si se quieren generar los tipos sin arrancar la aplicación.
 | Método | Ruta                                         | Descripción                                             |
 |--------|----------------------------------------------|---------------------------------------------------------|
 | POST   | `/api/incidents`                             | Registra un incidente (lo publica en Kafka, responde 202) |
-| POST   | `/api/incidents?confirmNew=true`             | Lo registra aunque haya un incidente abierto cerca      |
+| POST   | `/api/incidents?confirmNew=true`             | Lo registra aunque pueda ser el mismo que uno abierto   |
 | POST   | `/api/incidents/{id}/detections`             | Añade un aviso al incidente (`{"latitude": …, "longitude": …}`) |
 | GET    | `/api/incidents`                             | Lista de incidentes, con filtros y paginada (ver abajo) |
 | GET    | `/api/incidents/{id}`                        | Detalle: el incidente, sus detecciones y sus asignaciones |
@@ -113,14 +113,37 @@ cerrado termina al cerrarse, `closedAt`). Se ordena por la última detección, l
 más reciente primero, y se pagina con `page` (desde 0) y `size` (20 por
 defecto, como mucho 100). Ver [`http/consultas.http`](http/consultas.http).
 
-Un alta con coordenadas cerca de un incidente abierto del mismo tipo (a menos
-del radio de agrupación y dentro de la ventana de 24 h) no se registra: la API
-responde 409 con ese incidente en el campo `nearbyIncident` (id, tipo,
-gravedad, detecciones y distancia en metros) y el id del alta en `reportId`,
-para reutilizarlo en la siguiente petición. El operador decide si es otra
+Un alta que puede ser el mismo incendio que un incidente abierto del mismo
+tipo no se registra: la API responde 409 y el operador decide. La regla es
+preguntar siempre que no se puede saber si es el mismo:
+
+- **Por distancia** (`match: DISTANCE`): el alta tiene coordenadas y alguna
+  detección del incidente está a menos del radio de agrupación de su tipo y
+  dentro de la ventana de 24 h. Si hay varios, el más cercano.
+- **Por municipio** (`match: ZONE`), si no hay ninguno por distancia y uno de
+  los dos no tiene posición: mismo municipio y alguna detección dentro de la
+  ventana. Un alta solo con municipio se compara con todos los incidentes de
+  su municipio; un alta con coordenadas, solo con los que no tienen ninguna
+  detección con posición (los demás ya se han medido). Si hay varios, el de
+  detección más reciente.
+
+El municipio de un alta con coordenadas es el que le asignará el registro: la
+capital más cercana. Se calcula antes de responder, con el mismo método que usa
+el registro. Los tipos sin radio de agrupación no se comprueban.
+
+El 409 lleva el incidente en `nearbyIncident` (id, tipo, gravedad, origen,
+detecciones, última detección, `match`, municipio en `zoneName` y
+`distanceMeters`, que es `null` con `ZONE`) y el id del alta en `reportId`, para
+reutilizarlo en la siguiente petición. El operador decide si es otra
 emergencia, y repite el alta con `confirmNew=true`, o la misma, y añade su
 aviso al incidente con `POST /api/incidents/{id}/detections`, que no notifica
-nada ni cambia la gravedad. Ver [`http/alta-cercana.http`](http/alta-cercana.http).
+nada ni cambia la gravedad; un aviso sin coordenadas se guarda como una
+detección sin posición. Un alta reenviada que ya está registrada no recibe el
+409 contra su propio incidente. Ver [`http/alta-cercana.http`](http/alta-cercana.http).
+
+Un `zoneCode` que no existe se rechaza con un 400 («Ubicación desconocida: no
+existe el municipio …») antes de publicar nada en Kafka, también con
+`confirmNew=true`.
 
 La recomendación descuenta los recursos que el incidente ya tiene asignados (y
 no liberados): cada uno cubre una sola necesidad de la regla y solo se

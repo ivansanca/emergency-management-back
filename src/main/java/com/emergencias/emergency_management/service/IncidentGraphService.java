@@ -1,7 +1,9 @@
 package com.emergencias.emergency_management.service;
 
 import com.emergencias.emergency_management.config.GroupingProperties;
+import com.emergencias.emergency_management.dto.IncidentSummary;
 import com.emergencias.emergency_management.dto.NearbyIncident;
+import com.emergencias.emergency_management.dto.NearbyMatch;
 import com.emergencias.emergency_management.exception.InvalidIncidentEventException;
 import com.emergencias.emergency_management.messaging.event.IncidentEvent;
 import com.emergencias.emergency_management.model.Incident;
@@ -134,18 +136,34 @@ public class IncidentGraphService {
     }
 
     /**
-     * Open incident of the same type close to a new report of an operator,
-     * within the grouping radius and time window, the nearest if there are
-     * several. Reports are never grouped automatically: the API uses this to
-     * ask the operator whether the report is the same emergency before
-     * opening a second incident. Reports without coordinates, and types
-     * without a radius, are not checked. Neither is a report sent again
-     * after it was registered: otherwise a client retrying its request would
-     * be told that its own incident is nearby.
+     * Open incident of the same type that may be the same emergency as a new
+     * report of an operator. Reports are never grouped automatically: the API
+     * uses this to ask the operator before opening a second incident.
+     * <p>
+     * The rule is to ask whenever it cannot be told apart:
+     * <ul>
+     *   <li>By distance, when the report has coordinates: an incident with a
+     *       detection within the radius of the type and the time window, the
+     *       nearest if there are several.</li>
+     *   <li>By municipality, when there is none by distance and one of the
+     *       two has no position: an incident of the municipality of the
+     *       report with a detection within the window, the most recently
+     *       detected if there are several. A report without coordinates is
+     *       compared with every incident of its municipality; a report with
+     *       coordinates, only with those none of whose detections has a
+     *       position, since the others have been measured already.</li>
+     * </ul>
+     * Types without a radius are not checked, as they are never grouped.
+     * Neither is a report sent again after it was registered: otherwise a
+     * client retrying its request would be told that its own incident is
+     * nearby.
+     *
+     * @param zone municipality of the report, from {@link #resolveZone}
      */
     @Transactional(readOnly = true)
-    public Optional<NearbyIncident> findNearbyOpenIncident(IncidentEvent event) {
-        if (!event.hasCoordinates()
+    public Optional<NearbyIncident> findNearbyOpenIncident(IncidentEvent event, Zone zone) {
+        Optional<Double> radius = groupingProperties.radiusFor(event.getType());
+        if (radius.isEmpty()
                 || (event.getId() != null && findRegistered(event.getId()).isPresent())) {
             return Optional.empty();
         }
@@ -153,9 +171,50 @@ public class IncidentGraphService {
         Instant observedAt = event.getOccurredAt() != null
                 ? event.getOccurredAt()
                 : Instant.now();
+        Instant from = observedAt.minus(groupingProperties.getWindow());
+        Instant to = observedAt.plus(groupingProperties.getWindow());
 
-        return findIncidentNear(event, observedAt)
-                .map(incident -> toNearby(incident, event));
+        if (event.hasCoordinates()) {
+            Optional<NearbyIncident> byDistance = incidentRepository.findIncidentToJoin(
+                            event.getType(), event.getLatitude(), event.getLongitude(),
+                            radius.get(), from, to)
+                    .flatMap(incidentId -> toNearby(
+                            incidentId, NearbyMatch.DISTANCE, distanceTo(incidentId, event)));
+            if (byDistance.isPresent()) {
+                return byDistance;
+            }
+        }
+
+        return incidentRepository.findOpenIncidentInZone(
+                        event.getType(), zone.getIneCode(), event.hasCoordinates(), from, to)
+                .flatMap(incidentId -> toNearby(incidentId, NearbyMatch.ZONE, null));
+    }
+
+    /**
+     * Municipality of an event: the one of its zone code or, without it, the
+     * one whose capital is closest to its coordinates. It is an approximation:
+     * the point may belong to a neighbouring municipality.
+     * <p>
+     * The API resolves it before answering, to reject an unknown location and
+     * to compare a report with the incidents of its municipality, and the
+     * registration resolves it again; zones are fixed data, so both get the
+     * same one.
+     *
+     * @throws InvalidIncidentEventException if the zone code does not exist
+     */
+    @Transactional(readOnly = true)
+    public Zone resolveZone(IncidentEvent event) {
+        if (event.hasZoneCode()) {
+            return zoneRepository.findById(event.getZoneCode())
+                    .orElseThrow(() -> new InvalidIncidentEventException(
+                            "Ubicación desconocida: no existe el municipio "
+                                    + event.getZoneCode()));
+        }
+
+        return zoneRepository
+                .findNearest(event.getLatitude(), event.getLongitude())
+                .orElseThrow(() -> new InvalidIncidentEventException(
+                        "Ubicación desconocida: no hay ningún municipio con coordenadas"));
     }
 
     /** Incident that holds the event, as its incident or as a detection. */
@@ -193,22 +252,33 @@ public class IncidentGraphService {
                 .flatMap(incidentRepository::findById);
     }
 
-    private NearbyIncident toNearby(Incident incident, IncidentEvent event) {
-        double distance = incidentRepository.distanceToIncident(
-                        incident.getId(), event.getLatitude(), event.getLongitude())
-                .orElse(0.0);
+    private Long distanceTo(String incidentId, IncidentEvent event) {
+        return incidentRepository.distanceToIncident(
+                        incidentId, event.getLatitude(), event.getLongitude())
+                .map(Math::round)
+                .orElse(null);
+    }
+
+    private Optional<NearbyIncident> toNearby(
+            String incidentId, NearbyMatch match, Long distanceMeters) {
+
+        return incidentRepository.findSummary(incidentId)
+                .map(incident -> toNearby(incident, match, distanceMeters));
+    }
+
+    private static NearbyIncident toNearby(
+            IncidentSummary incident, NearbyMatch match, Long distanceMeters) {
 
         return NearbyIncident.builder()
-                .incidentId(incident.getId())
-                .type(incident.getType())
-                .severity(incident.getSeverity())
-                .source(incident.getSource())
-                .detectionCount(incident.getDetectionCount() == null
-                        ? 0 : incident.getDetectionCount())
-                .lastDetectedAt(incident.getLastDetectedAt() != null
-                        ? incident.getLastDetectedAt()
-                        : incident.getOccurredAt())
-                .distanceMeters(Math.round(distance))
+                .incidentId(incident.id())
+                .type(incident.type())
+                .severity(incident.severity())
+                .source(incident.source())
+                .detectionCount(incident.detectionCount())
+                .lastDetectedAt(incident.lastDetectedAt())
+                .match(match)
+                .zoneName(incident.zoneName())
+                .distanceMeters(distanceMeters)
                 .build();
     }
 
@@ -260,19 +330,5 @@ public class IncidentGraphService {
         incident.setNotified(false);
 
         return incident;
-    }
-
-    private Zone resolveZone(IncidentEvent event) {
-
-        if (event.hasZoneCode()) {
-            return zoneRepository.findById(event.getZoneCode())
-                    .orElseThrow(() -> new InvalidIncidentEventException(
-                            "No existe la zona " + event.getZoneCode()));
-        }
-
-        return zoneRepository
-                .findNearest(event.getLatitude(), event.getLongitude())
-                .orElseThrow(() -> new InvalidIncidentEventException(
-                        "No hay ninguna zona con coordenadas"));
     }
 }
