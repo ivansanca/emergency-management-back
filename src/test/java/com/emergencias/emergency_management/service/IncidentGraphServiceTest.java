@@ -1,6 +1,8 @@
 package com.emergencias.emergency_management.service;
 
+import com.emergencias.emergency_management.dto.IncidentSummary;
 import com.emergencias.emergency_management.dto.NearbyIncident;
+import com.emergencias.emergency_management.dto.NearbyMatch;
 import com.emergencias.emergency_management.config.GroupingProperties;
 import com.emergencias.emergency_management.exception.InvalidIncidentEventException;
 import com.emergencias.emergency_management.messaging.event.IncidentEvent;
@@ -28,10 +30,12 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -314,40 +318,119 @@ class IncidentGraphServiceTest {
         verify(incidentRepository, never()).save(any());
     }
 
+    private static final Instant OBSERVED_AT = Instant.parse("2026-03-21T02:00:00Z");
+    private static final Instant WINDOW_FROM = OBSERVED_AT.minus(Duration.ofHours(24));
+    private static final Instant WINDOW_TO = OBSERVED_AT.plus(Duration.ofHours(24));
+
+    private static IncidentSummary summary(String id) {
+        return new IncidentSummary(id, "FOREST_FIRE", 1, IncidentStatus.ACTIVE,
+                IncidentSource.FIRMS, null, "39014", "Cabuérniga", null, null,
+                OBSERVED_AT, OBSERVED_AT, OBSERVED_AT, null, 3, 0);
+    }
+
     @Test
     void nearbyOpenIncidentIsReportedWithItsDistance() {
-        Incident open = new Incident("FIRMS-1", "FOREST_FIRE", 0, null,
-                IncidentStatus.ACTIVE, CABUERNIGA);
-        open.setSource(IncidentSource.FIRMS);
-        open.setDetectionCount(3L);
-        Instant observedAt = Instant.parse("2026-03-21T02:00:00Z");
         when(incidentRepository.findIncidentToJoin("FOREST_FIRE", 43.2265, -4.3016, 2000.0,
-                observedAt.minus(Duration.ofHours(24)), observedAt.plus(Duration.ofHours(24))))
+                WINDOW_FROM, WINDOW_TO))
                 .thenReturn(Optional.of("FIRMS-1"));
-        givenOnlyIncident(open);
+        when(incidentRepository.findSummary("FIRMS-1"))
+                .thenReturn(Optional.of(summary("FIRMS-1")));
         when(incidentRepository.distanceToIncident("FIRMS-1", 43.2265, -4.3016))
                 .thenReturn(Optional.of(812.4));
 
         NearbyIncident nearby = incidentGraphService
-                .findNearbyOpenIncident(manualReport(observedAt))
+                .findNearbyOpenIncident(manualReport(OBSERVED_AT), CABUERNIGA)
                 .orElseThrow();
 
         assertEquals("FIRMS-1", nearby.getIncidentId());
-        assertEquals(812, nearby.getDistanceMeters());
+        assertEquals(NearbyMatch.DISTANCE, nearby.getMatch());
+        assertEquals(812L, nearby.getDistanceMeters());
+        assertEquals("Cabuérniga", nearby.getZoneName());
         assertEquals(3, nearby.getDetectionCount());
         assertEquals(IncidentSource.FIRMS, nearby.getSource());
+        verify(incidentRepository, never()).findOpenIncidentInZone(
+                anyString(), anyString(), anyBoolean(), any(), any());
     }
 
     @Test
-    void reportWithoutCoordinatesIsNotCheckedForNearbyIncidents() {
+    void reportWithoutCoordinatesIsComparedWithEveryIncidentOfItsMunicipality() {
         IncidentEvent report = IncidentEvent.builder()
                 .id("M-1")
                 .type("FOREST_FIRE")
                 .severity(2)
                 .zoneCode("39014")
+                .occurredAt(OBSERVED_AT)
+                .build();
+        when(incidentRepository.findOpenIncidentInZone(
+                "FOREST_FIRE", "39014", false, WINDOW_FROM, WINDOW_TO))
+                .thenReturn(Optional.of("FIRMS-1"));
+        when(incidentRepository.findSummary("FIRMS-1"))
+                .thenReturn(Optional.of(summary("FIRMS-1")));
+
+        NearbyIncident nearby = incidentGraphService
+                .findNearbyOpenIncident(report, CABUERNIGA)
+                .orElseThrow();
+
+        assertEquals(NearbyMatch.ZONE, nearby.getMatch());
+        assertNull(nearby.getDistanceMeters());
+        assertEquals("Cabuérniga", nearby.getZoneName());
+        verify(incidentRepository, never()).findIncidentToJoin(
+                anyString(), anyDouble(), anyDouble(), anyDouble(), any(), any());
+    }
+
+    @Test
+    void reportWithCoordinatesFallsBackToIncidentsWithoutPositionOfItsMunicipality() {
+        when(incidentRepository.findIncidentToJoin("FOREST_FIRE", 43.2265, -4.3016, 2000.0,
+                WINDOW_FROM, WINDOW_TO))
+                .thenReturn(Optional.empty());
+        when(incidentRepository.findOpenIncidentInZone(
+                "FOREST_FIRE", "39014", true, WINDOW_FROM, WINDOW_TO))
+                .thenReturn(Optional.of("M-0"));
+        when(incidentRepository.findSummary("M-0"))
+                .thenReturn(Optional.of(summary("M-0")));
+
+        NearbyIncident nearby = incidentGraphService
+                .findNearbyOpenIncident(manualReport(OBSERVED_AT), CABUERNIGA)
+                .orElseThrow();
+
+        assertEquals("M-0", nearby.getIncidentId());
+        assertEquals(NearbyMatch.ZONE, nearby.getMatch());
+        assertNull(nearby.getDistanceMeters());
+    }
+
+    @Test
+    void reportWithoutAnyCandidateIsNotAsked() {
+        assertTrue(incidentGraphService
+                .findNearbyOpenIncident(manualReport(OBSERVED_AT), CABUERNIGA)
+                .isEmpty());
+    }
+
+    @Test
+    void distanceIsLeftEmptyWhenItCannotBeMeasuredAnyMore() {
+        when(incidentRepository.findIncidentToJoin("FOREST_FIRE", 43.2265, -4.3016, 2000.0,
+                WINDOW_FROM, WINDOW_TO))
+                .thenReturn(Optional.of("FIRMS-1"));
+        when(incidentRepository.findSummary("FIRMS-1"))
+                .thenReturn(Optional.of(summary("FIRMS-1")));
+
+        NearbyIncident nearby = incidentGraphService
+                .findNearbyOpenIncident(manualReport(OBSERVED_AT), CABUERNIGA)
+                .orElseThrow();
+
+        assertEquals(NearbyMatch.DISTANCE, nearby.getMatch());
+        assertNull(nearby.getDistanceMeters());
+    }
+
+    @Test
+    void typeWithoutRadiusIsNotCheckedForNearbyIncidents() {
+        IncidentEvent report = IncidentEvent.builder()
+                .id("M-1")
+                .type("FLOOD")
+                .severity(1)
+                .zoneCode("39014")
                 .build();
 
-        assertTrue(incidentGraphService.findNearbyOpenIncident(report).isEmpty());
+        assertTrue(incidentGraphService.findNearbyOpenIncident(report, CABUERNIGA).isEmpty());
         verifyNoInteractions(incidentRepository);
     }
 
@@ -358,10 +441,40 @@ class IncidentGraphServiceTest {
         givenOnlyIncident(registered);
 
         assertTrue(incidentGraphService
-                .findNearbyOpenIncident(manualReport(Instant.now()))
+                .findNearbyOpenIncident(manualReport(Instant.now()), CABUERNIGA)
                 .isEmpty());
         verify(incidentRepository, never()).findIncidentToJoin(
                 anyString(), anyDouble(), anyDouble(), anyDouble(), any(), any());
+        verify(incidentRepository, never()).findOpenIncidentInZone(
+                anyString(), anyString(), anyBoolean(), any(), any());
+    }
+
+    @Test
+    void zoneOfAReportIsItsZoneCodeOrTheNearestCapital() {
+        when(zoneRepository.findById("39014")).thenReturn(Optional.of(CABUERNIGA));
+        when(zoneRepository.findNearest(43.2265, -4.3016)).thenReturn(Optional.of(CABUERNIGA));
+
+        assertSame(CABUERNIGA, incidentGraphService.resolveZone(IncidentEvent.builder()
+                .zoneCode("39014").latitude(43.0).longitude(-4.0).build()));
+        assertSame(CABUERNIGA, incidentGraphService.resolveZone(manualReport(OBSERVED_AT)));
+    }
+
+    @Test
+    void unknownLocationIsRejected() {
+        when(zoneRepository.findById("99999")).thenReturn(Optional.empty());
+        when(zoneRepository.findNearest(43.2265, -4.3016)).thenReturn(Optional.empty());
+
+        InvalidIncidentEventException unknownCode = assertThrows(
+                InvalidIncidentEventException.class,
+                () -> incidentGraphService.resolveZone(
+                        IncidentEvent.builder().zoneCode("99999").build()));
+        InvalidIncidentEventException noCapital = assertThrows(
+                InvalidIncidentEventException.class,
+                () -> incidentGraphService.resolveZone(manualReport(OBSERVED_AT)));
+
+        assertEquals("Ubicación desconocida: no existe el municipio 99999",
+                unknownCode.getMessage());
+        assertTrue(noCapital.getMessage().startsWith("Ubicación desconocida"));
     }
 
     private static IncidentEvent manualReport(Instant occurredAt) {

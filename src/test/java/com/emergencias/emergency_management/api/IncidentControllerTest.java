@@ -1,6 +1,8 @@
 package com.emergencias.emergency_management.api;
 
 import com.emergencias.emergency_management.dto.NearbyIncident;
+import com.emergencias.emergency_management.dto.NearbyMatch;
+import com.emergencias.emergency_management.model.Zone;
 import com.emergencias.emergency_management.exception.NearbyIncidentException;
 import java.util.Optional;
 import com.emergencias.emergency_management.api.dto.IncidentAcceptedResponse;
@@ -41,6 +43,9 @@ class IncidentControllerTest {
 
     @InjectMocks
     private IncidentController incidentController;
+
+    private static final Zone CABUERNIGA =
+            new Zone("39014", "Cabuérniga", 43.2264717, -4.3015564);
 
     @Test
     void createGeneratesUuidAndAppliesDefaults() {
@@ -86,12 +91,14 @@ class IncidentControllerTest {
     @Test
     void createAsksForConfirmationWhenAnOpenIncidentIsNear() {
         IncidentEvent event = nearReport();
-        when(incidentGraphService.findNearbyOpenIncident(any()))
+        when(incidentGraphService.resolveZone(event)).thenReturn(CABUERNIGA);
+        when(incidentGraphService.findNearbyOpenIncident(event, CABUERNIGA))
                 .thenReturn(Optional.of(NearbyIncident.builder()
                         .incidentId("FIRMS-1")
                         .type("FOREST_FIRE")
                         .detectionCount(3)
-                        .distanceMeters(800)
+                        .match(NearbyMatch.DISTANCE)
+                        .distanceMeters(800L)
                         .build()));
 
         NearbyIncidentException exception = assertThrows(
@@ -112,8 +119,29 @@ class IncidentControllerTest {
                 incidentController.create(event, true);
 
         assertEquals(HttpStatus.ACCEPTED, response.getStatusCode());
-        verify(incidentGraphService, never()).findNearbyOpenIncident(any());
+        verify(incidentGraphService).resolveZone(event);
+        verify(incidentGraphService, never()).findNearbyOpenIncident(any(), any());
         verify(incidentProducer).publish(event);
+    }
+
+    @Test
+    void unknownLocationIsRejectedBeforePublishingEvenWhenConfirmed() {
+        IncidentEvent event = IncidentEvent.builder()
+                .type("FOREST_FIRE")
+                .severity(2)
+                .zoneCode("99999")
+                .build();
+        doThrow(new InvalidIncidentEventException(
+                "Ubicación desconocida: no existe el municipio 99999"))
+                .when(incidentGraphService).resolveZone(event);
+
+        assertThrows(InvalidIncidentEventException.class,
+                () -> incidentController.create(event, false));
+        assertThrows(InvalidIncidentEventException.class,
+                () -> incidentController.create(event, true));
+
+        verify(incidentGraphService, never()).findNearbyOpenIncident(any(), any());
+        verifyNoInteractions(incidentProducer);
     }
 
     private static IncidentEvent nearReport() {

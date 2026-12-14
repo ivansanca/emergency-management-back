@@ -1,6 +1,7 @@
 package com.emergencias.emergency_management.api;
 
 import com.emergencias.emergency_management.dto.NearbyIncident;
+import com.emergencias.emergency_management.dto.NearbyMatch;
 import com.emergencias.emergency_management.exception.NearbyIncidentException;
 import com.emergencias.emergency_management.exception.ConflictException;
 import com.emergencias.emergency_management.exception.EventPublishingException;
@@ -49,7 +50,8 @@ class ApiExceptionHandlerTest {
                 .incidentId("FIRMS-1")
                 .type("FOREST_FIRE")
                 .detectionCount(3)
-                .distanceMeters(800)
+                .match(NearbyMatch.DISTANCE)
+                .distanceMeters(800L)
                 .build();
 
         ProblemDetail problem = handler.handleNearbyIncident(
@@ -62,6 +64,25 @@ class ApiExceptionHandlerTest {
         assertTrue(problem.getDetail().contains("(FIRMS-1, 3 detecciones)"));
         assertTrue(problem.getDetail().contains("confirmNew=true"));
         assertTrue(problem.getDetail().contains("/api/incidents/FIRMS-1/detections"));
+    }
+
+    @Test
+    void incidentOfTheSameMunicipalityIsReportedWithoutDistance() {
+        NearbyIncident nearby = NearbyIncident.builder()
+                .incidentId("M-0")
+                .type("FOREST_FIRE")
+                .detectionCount(1)
+                .match(NearbyMatch.ZONE)
+                .zoneName("Cabuérniga")
+                .build();
+
+        ProblemDetail problem = handler.handleNearbyIncident(
+                new NearbyIncidentException(nearby, "REPORT-1"));
+
+        assertEquals(HttpStatus.CONFLICT.value(), problem.getStatus());
+        assertTrue(problem.getDetail().startsWith(
+                "Ya hay un incidente FOREST_FIRE abierto en Cabuérniga (M-0, 1 detección) "
+                        + "y no se puede medir la distancia."), problem.getDetail());
     }
 
     @Test

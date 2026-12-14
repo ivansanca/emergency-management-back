@@ -23,3 +23,37 @@ POST http://localhost:8080/api/incidents/INCIDENT_ID/detections
 Content-Type: application/json
 
 { "id": "AVISO-2", "latitude": 43.2310, "longitude": -4.3016 }
+
+### Sin posición: se compara por municipio (match ZONE, distanceMeters null)
+### Sustituye INCIDENT_ID por el que devuelva el 409 del paso 5.
+
+### 4. Alta solo con municipio (Camaleño, lejos del incendio de las altas 1 a 3)
+POST http://localhost:8080/api/incidents
+Content-Type: application/json
+
+{ "type": "FOREST_FIRE", "severity": 2, "zoneCode": "39015" }
+
+### 5. Otra alta en el mismo municipio -> 409 con "match": "ZONE"
+POST http://localhost:8080/api/incidents
+Content-Type: application/json
+
+{ "id": "AVISO-3", "type": "FOREST_FIRE", "severity": 2, "zoneCode": "39015" }
+
+### 6. Alta con coordenadas a unos 400 m de la capital de Camaleño -> 409 con "match": "ZONE"
+###    si el incidente no tiene ninguna detección con posición (si la tiene, se mide la distancia)
+POST http://localhost:8080/api/incidents
+Content-Type: application/json
+
+{ "id": "AVISO-4", "type": "FOREST_FIRE", "severity": 2, "latitude": 43.1530, "longitude": -4.6900 }
+
+### 7. Es la misma: el aviso sin coordenadas se añade como detección sin posición
+POST http://localhost:8080/api/incidents/INCIDENT_ID/detections
+Content-Type: application/json
+
+{ "id": "AVISO-3" }
+
+### 8. Municipio que no existe -> 400 "Ubicación desconocida", también con confirmNew=true
+POST http://localhost:8080/api/incidents?confirmNew=true
+Content-Type: application/json
+
+{ "type": "FOREST_FIRE", "severity": 2, "zoneCode": "99999" }

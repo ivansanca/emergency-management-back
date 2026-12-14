@@ -7,6 +7,7 @@ import com.emergencias.emergency_management.exception.NearbyIncidentException;
 import com.emergencias.emergency_management.messaging.event.IncidentEvent;
 import com.emergencias.emergency_management.messaging.producer.IncidentProducer;
 import com.emergencias.emergency_management.model.IncidentSource;
+import com.emergencias.emergency_management.model.Zone;
 import com.emergencias.emergency_management.service.IncidentEventValidator;
 import com.emergencias.emergency_management.service.IncidentGraphService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -32,13 +33,18 @@ import java.util.UUID;
  * Kafka and answers 202 once the broker has confirmed it, exactly as any other
  * event source would do. Events received here are always marked as manual.
  * <p>
- * Reports are never grouped with other incidents. Instead, when a report with
- * coordinates is close to an open incident of the same type, the API answers
- * 409 with that incident and registers nothing: the operator decides whether
- * it is a new emergency ({@code confirmNew=true}) or the same one, which is
- * added to it with {@code POST /api/incidents/{id}/detections}. The rule lives
- * here and not in a front end so that every client follows it and the radius
- * of each type is configured in one place.
+ * Reports are never grouped with other incidents. Instead, when a report may
+ * be the same emergency as an open incident of the same type (close to it or,
+ * when the distance cannot be measured, in the same municipality), the API
+ * answers 409 with that incident and registers nothing: the operator decides
+ * whether it is a new emergency ({@code confirmNew=true}) or the same one,
+ * which is added to it with {@code POST /api/incidents/{id}/detections}. The
+ * rule lives here and not in a front end so that every client follows it and
+ * the radius of each type is configured in one place.
+ * <p>
+ * The municipality of the report is resolved before publishing, also when
+ * confirming: an unknown zone code is rejected here instead of being accepted
+ * and then failing in the consumer.
  */
 @RestController
 @RequiredArgsConstructor
@@ -57,8 +63,11 @@ public class IncidentController {
     @ApiResponse(responseCode = "400",
             description = "Datos no válidos, ubicación desconocida o sin regla activa para el tipo y la gravedad")
     @ApiResponse(responseCode = "409",
-            description = "Hay un incidente abierto del mismo tipo cerca. Si es otra emergencia, "
-                    + "se repite con confirmNew=true; si es la misma, se añade el aviso a ese incidente",
+            description = "Puede ser el mismo incendio que un incidente abierto del mismo tipo: "
+                    + "está cerca (match DISTANCE) o, si el aviso o el incidente no tienen "
+                    + "posición, en el mismo municipio y dentro de la ventana de agrupación "
+                    + "(match ZONE). Si es otra emergencia, se repite con confirmNew=true; "
+                    + "si es la misma, se añade el aviso a ese incidente",
             content = @Content(mediaType = OpenApiConfig.PROBLEM_MEDIA_TYPE,
                     schema = @Schema(implementation = NearbyIncidentProblemResponse.class)))
     public ResponseEntity<IncidentAcceptedResponse> create(
@@ -77,9 +86,10 @@ public class IncidentController {
 
         IncidentEventValidator.validate(event);
         incidentGraphService.requireApplicableRule(event);
+        Zone zone = incidentGraphService.resolveZone(event);
 
         if (!confirmNew) {
-            incidentGraphService.findNearbyOpenIncident(event)
+            incidentGraphService.findNearbyOpenIncident(event, zone)
                     .ifPresent(nearby -> {
                         throw new NearbyIncidentException(nearby, event.getId());
                     });

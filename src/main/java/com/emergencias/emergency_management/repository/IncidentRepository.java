@@ -167,6 +167,36 @@ public interface IncidentRepository
             @Param("to") Instant to);
 
     /**
+     * Open incident of the given type in the municipality with a detection
+     * within the time window, the most recently detected if there are
+     * several. With {@code withoutPositionOnly}, only incidents none of whose
+     * detections has a position: for a report with coordinates, the others
+     * are compared by distance.
+     */
+    @Query("""
+        MATCH (i:Incident {type: $type})-[:OCCURRED_IN]->(:Zone {ineCode: $zoneCode})
+        WHERE coalesce(i.status, 'ACTIVE') <> 'CLOSED'
+          AND EXISTS {
+              MATCH (d:Detection)-[:DETECTION_OF]->(i)
+              WHERE d.observedAt >= $from AND d.observedAt <= $to
+          }
+          AND (NOT $withoutPositionOnly OR NOT EXISTS {
+              MATCH (d:Detection)-[:DETECTION_OF]->(i)
+              WHERE d.location IS NOT NULL
+          })
+
+        RETURN i.id
+        ORDER BY coalesce(i.lastDetectedAt, i.occurredAt) DESC, i.id ASC
+        LIMIT 1
+        """)
+    Optional<String> findOpenIncidentInZone(
+            @Param("type") String type,
+            @Param("zoneCode") String zoneCode,
+            @Param("withoutPositionOnly") boolean withoutPositionOnly,
+            @Param("from") Instant from,
+            @Param("to") Instant to);
+
+    /**
      * Stores a detection of the incident and updates its count and the time
      * of its latest detection. A detection without coordinates is kept too,
      * so that its id is known, but it has no location and cannot be joined.
