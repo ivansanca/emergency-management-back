@@ -259,6 +259,10 @@ public interface IncidentRepository
           AND ($to IS NULL OR i.occurredAt <= $to)
         """;
 
+    /** Resources assigned to incident {@code i} now: those not released yet. */
+    String ACTIVE_ASSIGNMENTS =
+            " COUNT { (:Resource)-[a:ASSIGNED_TO]->(i) WHERE a.releasedAt IS NULL } ";
+
     /** Columns of {@link IncidentSummary}, for incident {@code i} in zone {@code z}. */
     String SUMMARY_COLUMNS = """
         RETURN i.id AS id,
@@ -276,17 +280,73 @@ public interface IncidentRepository
                coalesce(i.lastDetectedAt, i.occurredAt) AS lastDetectedAt,
                i.closedAt AS closedAt,
                coalesce(i.detectionCount, 0) AS detectionCount,
-               COUNT { (:Resource)-[a:ASSIGNED_TO]->(i) WHERE a.releasedAt IS NULL }
-                   AS assignedResources
+        """ + ACTIVE_ASSIGNMENTS + "AS assignedResources\n";
+
+    /**
+     * The key {@code sortKey} of the field {@code $sortField} names
+     * ({@code IncidentSort.Field}), for incident {@code i} in zone {@code z};
+     * null without a field, so that every incident ties on it.
+     * <p>
+     * The severity is the position of the level within the scale of its type,
+     * from 0 for its lowest level to 1 for its highest, so that IGP 0 ties
+     * with level 1 and IGP 3 with level 4. The levels of a type are those of
+     * its active rules, between {@code $minSeverity} and {@code $maxSeverity},
+     * as the catalog lists them; a severity outside them takes the nearest
+     * end, as the colour of the console. An incident whose type has no levels
+     * has no position. The levels are only read when sorting by severity.
+     * <p>
+     * Municipality names are compared without case nor accents, and with ñ
+     * after n, as in Spanish: Cypher compares strings by code point.
+     */
+    String SORT_KEY = """
+        CALL (i) {
+            OPTIONAL MATCH (rule:DecisionRule)-[:APPLIES_TO]->(:IncidentType {code: i.type})
+            WHERE $sortField = 'SEVERITY' AND rule.active = true
+              AND rule.minSeverity IS NOT NULL AND rule.maxSeverity IS NOT NULL
+            UNWIND CASE WHEN rule IS NULL THEN [] ELSE range(
+                CASE WHEN rule.minSeverity < $minSeverity
+                     THEN $minSeverity ELSE toInteger(rule.minSeverity) END,
+                CASE WHEN rule.maxSeverity > $maxSeverity
+                     THEN $maxSeverity ELSE toInteger(rule.maxSeverity) END) END AS level
+            RETURN collect(DISTINCT level) AS levels
+        }
+        WITH i, z, size(levels) - 1 AS last,
+             size([level IN levels WHERE level < i.severity]) AS below
+        WITH i, z, CASE $sortField
+            WHEN 'SEVERITY' THEN CASE
+                WHEN last < 0 OR i.severity IS NULL THEN null
+                WHEN last = 0 THEN 0.0
+                WHEN below > last THEN 1.0
+                ELSE toFloat(below) / last END
+            WHEN 'ZONE_NAME' THEN reduce(name = toLower(z.name),
+                letter IN [['á', 'a'], ['é', 'e'], ['í', 'i'], ['ó', 'o'], ['ú', 'u'],
+                           ['ü', 'u'], ['ñ', 'n~']]
+                | replace(name, letter[0], letter[1]))
+            WHEN 'STATUS' THEN coalesce(i.status, 'ACTIVE')
+            WHEN 'DETECTION_COUNT' THEN coalesce(i.detectionCount, 0)
+            WHEN 'ASSIGNED_RESOURCES' THEN""" + ACTIVE_ASSIGNMENTS + """
+            WHEN 'LAST_DETECTED_AT' THEN coalesce(i.lastDetectedAt, i.occurredAt)
+            WHEN 'CLOSED_AT' THEN i.closedAt
+        END AS sortKey
         """;
 
     /**
-     * One page of incidents, the most recently active first. The order uses
-     * the latest detection, so a fire that is still being detected stays at
+     * One page of incidents, by the field {@code sortField} names in the
+     * direction asked, and then the most recently active first. Without a
+     * field, only the latter: a fire that is still being detected stays at
      * the top even if it started days ago.
+     * <p>
+     * Incidents without a value for the field go last in both directions
+     * (Cypher puts nulls first when descending). Ties go by the latest
+     * detection and then by id, so the pages neither repeat nor skip
+     * incidents while nothing changes.
      */
-    @Query(SEARCH_FILTER + SUMMARY_COLUMNS + """
-        ORDER BY lastDetectedAt DESC, id ASC
+    @Query(SEARCH_FILTER + SORT_KEY + SUMMARY_COLUMNS + """
+        ORDER BY sortKey IS NULL ASC,
+                 CASE WHEN $descending THEN null ELSE sortKey END ASC,
+                 CASE WHEN $descending THEN sortKey END DESC,
+                 lastDetectedAt DESC,
+                 id ASC
         SKIP $skip
         LIMIT $limit
         """)
@@ -297,6 +357,10 @@ public interface IncidentRepository
             @Param("zoneCode") String zoneCode,
             @Param("from") Instant from,
             @Param("to") Instant to,
+            @Param("sortField") String sortField,
+            @Param("descending") boolean descending,
+            @Param("minSeverity") int minSeverity,
+            @Param("maxSeverity") int maxSeverity,
             @Param("skip") long skip,
             @Param("limit") long limit);
 

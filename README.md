@@ -109,9 +109,38 @@ La lista de incidentes admite los filtros `status` (`ACTIVE`, `CLOSED`),
 `from`/`to` (ISO 8601, por ejemplo `2026-03-21T00:00:00Z`), que selecciona
 los incidentes activos en algún momento del intervalo: los que empezaron antes
 de `to` y no habían terminado antes de `from` (un incidente abierto no ha terminado; uno
-cerrado termina al cerrarse, `closedAt`). Se ordena por la última detección, la
-más reciente primero, y se pagina con `page` (desde 0) y `size` (20 por
-defecto, como mucho 100). Ver [`http/consultas.http`](http/consultas.http).
+cerrado termina al cerrarse, `closedAt`). Se pagina con `page` (desde 0) y
+`size` (20 por defecto, como mucho 100). Ver [`http/consultas.http`](http/consultas.http).
+
+El orden se elige con `sort=campo,asc` o `sort=campo,desc`. Sin `sort`, va por la
+última detección, la más reciente primero (la pantalla de Situación cuenta con
+ello). Los campos, en una lista cerrada:
+
+| Campo               | Ordena por                                                     |
+|---------------------|----------------------------------------------------------------|
+| `severity`          | La posición del nivel en la escala de su tipo (ver abajo)      |
+| `zoneName`          | El municipio, sin mayúsculas ni acentos y con la ñ tras la n   |
+| `status`            | `ACTIVE` antes que `CLOSED` en ascendente                      |
+| `detectionCount`    | Número de detecciones                                          |
+| `assignedResources` | Recursos asignados ahora (sin los liberados)                   |
+| `lastDetectedAt`    | Última detección                                               |
+| `closedAt`          | Cierre                                                         |
+
+- **Gravedad.** Cada tipo tiene su escala: los niveles de sus reglas activas
+  (enlazadas con su `IncidentType`), entre 0 y 4, como los da
+  `GET /api/incident-types`. Se ordena por la posición del nivel en esa escala,
+  de 0 (el más bajo) a 1 (el más alto), así que IGP 0 va a la par que el nivel
+  1 e IGP 3 que el nivel 4. Una gravedad fuera de su escala toma el extremo
+  más cercano, y un tipo sin reglas no tiene posición.
+- **Sin valor** (`closedAt` de los abiertos, un incidente sin municipio o sin
+  posición de gravedad): al final, en las dos direcciones.
+- **Empates:** por la última detección, la más reciente primero, y después por
+  id, para que las páginas no repitan ni salten incidentes.
+- **Seguridad:** el texto de `sort` nunca entra en la consulta. Se valida contra
+  la lista y la consulta recibe el campo como parámetro. Un campo o una
+  dirección que no estén en la lista dan 400. `source` no se puede ordenar: sus
+  nombres en español no están en el grafo, y ordenar por el código no
+  coincidiría con lo que ve el operador.
 
 Un alta que puede ser el mismo incendio que un incidente abierto del mismo
 tipo no se registra: la API responde 409 y el operador decide. La regla es

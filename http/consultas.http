@@ -9,6 +9,18 @@ GET http://localhost:8080/api/incidents?type=FOREST_FIRE&source=FIRMS&from=2026-
 ### Incidentes de un municipio, segunda página de 10
 GET http://localhost:8080/api/incidents?zoneCode=39075&page=1&size=10
 
+### Histórico ordenado por gravedad, la más alta primero (IGP 3 a la par que el nivel 4)
+GET http://localhost:8080/api/incidents?sort=severity,desc
+
+### Cerrados, los últimos en cerrarse primero
+GET http://localhost:8080/api/incidents?status=CLOSED&sort=closedAt,desc&page=0&size=20
+
+### Por municipio, de la A a la Z (los incidentes sin municipio, al final)
+GET http://localhost:8080/api/incidents?sort=zoneName,asc
+
+### Orden no válido: 400 con Problem Details
+GET http://localhost:8080/api/incidents?sort=source,asc
+
 ### Detalle de un incidente: detecciones y asignaciones (sustituye INCIDENT_ID)
 GET http://localhost:8080/api/incidents/INCIDENT_ID
 

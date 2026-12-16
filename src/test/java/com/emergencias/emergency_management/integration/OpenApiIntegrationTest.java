@@ -154,8 +154,25 @@ class OpenApiIntegrationTest {
         operation("/api/incidents", "get").get("parameters")
                 .forEach(parameter -> names.add(parameter.get("name").asString()));
 
-        assertEquals(List.of("status", "type", "source", "zoneCode", "from", "to", "page", "size"),
-                names);
+        assertEquals(List.of("status", "type", "source", "zoneCode", "from", "to",
+                "sort", "page", "size"), names);
+    }
+
+    @Test
+    void incidentSortListsItsValues() {
+        JsonNode sort = null;
+        for (JsonNode parameter : operation("/api/incidents", "get").get("parameters")) {
+            if (parameter.get("name").asString().equals("sort")) {
+                sort = parameter;
+            }
+        }
+
+        assertTrue(sort != null && !sort.get("required").asBoolean());
+        List<String> values = strings(sort.at("/schema/enum"));
+        assertEquals(14, values.size());
+        assertTrue(values.containsAll(List.of("severity,asc", "severity,desc",
+                "closedAt,asc", "closedAt,desc")));
+        assertTrue(values.stream().noneMatch(value -> value.startsWith("source")));
     }
 
     @Test
