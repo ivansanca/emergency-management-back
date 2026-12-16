@@ -30,10 +30,12 @@ public class IncidentQueryService {
     private final IncidentRepository incidentRepository;
 
     @Transactional(readOnly = true)
-    public PageResponse<IncidentSummary> search(IncidentFilter filter, int page, int size) {
+    public PageResponse<IncidentSummary> search(
+            IncidentFilter filter, String sort, int page, int size) {
 
         validatePage(page, size);
         validateInterval(filter);
+        IncidentSort order = IncidentSort.parse(sort);
 
         String status = filter.status() != null ? filter.status().name() : null;
         String source = filter.source() != null ? filter.source().name() : null;
@@ -41,6 +43,8 @@ public class IncidentQueryService {
         List<IncidentSummary> items = incidentRepository.search(
                 status, filter.type(), source, filter.zoneCode(),
                 filter.from(), filter.to(),
+                order.fieldKey(), order.descending(),
+                IncidentEventValidator.MIN_SEVERITY, IncidentEventValidator.MAX_SEVERITY,
                 (long) page * size, size);
 
         long total = incidentRepository.countSearch(

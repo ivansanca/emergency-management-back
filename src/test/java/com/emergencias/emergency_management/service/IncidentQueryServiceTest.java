@@ -53,11 +53,12 @@ class IncidentQueryServiceTest {
                 IncidentSource.FIRMS, "39014", FROM, TO);
         List<IncidentSummary> items = List.of(summary("H-3"), summary("H-4"));
         when(incidentRepository.search("ACTIVE", "FOREST_FIRE", "FIRMS", "39014",
-                FROM, TO, 2L, 2L)).thenReturn(items);
+                FROM, TO, "SEVERITY", true, 0, 4, 2L, 2L)).thenReturn(items);
         when(incidentRepository.countSearch("ACTIVE", "FOREST_FIRE", "FIRMS", "39014",
                 FROM, TO)).thenReturn(5L);
 
-        PageResponse<IncidentSummary> page = incidentQueryService.search(filter, 1, 2);
+        PageResponse<IncidentSummary> page =
+                incidentQueryService.search(filter, "severity,desc", 1, 2);
 
         assertSame(items, page.items());
         assertEquals(1, page.page());
@@ -68,12 +69,13 @@ class IncidentQueryServiceTest {
 
     @Test
     void searchWithoutFiltersPassesNulls() {
-        when(incidentRepository.search(null, null, null, null, null, null, 0L, 20L))
+        when(incidentRepository.search(null, null, null, null, null, null,
+                null, false, 0, 4, 0L, 20L))
                 .thenReturn(List.of());
         when(incidentRepository.countSearch(null, null, null, null, null, null))
                 .thenReturn(0L);
 
-        PageResponse<IncidentSummary> page = incidentQueryService.search(NO_FILTER, 0, 20);
+        PageResponse<IncidentSummary> page = incidentQueryService.search(NO_FILTER, null, 0, 20);
 
         assertEquals(0, page.totalElements());
         assertEquals(0, page.totalPages());
@@ -84,14 +86,16 @@ class IncidentQueryServiceTest {
         IncidentFilter reversed = new IncidentFilter(null, null, null, null, TO, FROM);
 
         assertThrows(InvalidRequestException.class,
-                () -> incidentQueryService.search(NO_FILTER, -1, 20));
+                () -> incidentQueryService.search(NO_FILTER, null, -1, 20));
         assertThrows(InvalidRequestException.class,
-                () -> incidentQueryService.search(NO_FILTER, 0, 0));
+                () -> incidentQueryService.search(NO_FILTER, null, 0, 0));
         assertThrows(InvalidRequestException.class,
-                () -> incidentQueryService.search(NO_FILTER, 0,
+                () -> incidentQueryService.search(NO_FILTER, null, 0,
                         IncidentQueryService.MAX_PAGE_SIZE + 1));
         assertThrows(InvalidRequestException.class,
-                () -> incidentQueryService.search(reversed, 0, 20));
+                () -> incidentQueryService.search(reversed, null, 0, 20));
+        assertThrows(InvalidRequestException.class,
+                () -> incidentQueryService.search(NO_FILTER, "source,asc", 0, 20));
 
         verifyNoInteractions(incidentRepository);
     }
