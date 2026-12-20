@@ -3,10 +3,12 @@ package com.emergencias.emergency_management.messaging.producer;
 import com.emergencias.emergency_management.dto.AssignmentResponse;
 import com.emergencias.emergency_management.dto.CloseIncidentResponse;
 import com.emergencias.emergency_management.dto.DecisionResponse;
+import com.emergencias.emergency_management.dto.ReleaseResponse;
 import com.emergencias.emergency_management.messaging.config.KafkaTopics;
 import com.emergencias.emergency_management.messaging.event.IncidentCreatedPayload;
 import com.emergencias.emergency_management.messaging.event.NotificationEnvelope;
 import com.emergencias.emergency_management.messaging.event.NotificationType;
+import com.emergencias.emergency_management.messaging.event.ResourceReleasedPayload;
 import com.emergencias.emergency_management.model.Incident;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -54,6 +56,13 @@ public class IncidentNotificationProducer {
                 NotificationType.RESOURCE_ASSIGNED,
                 assignment.getIncidentId(),
                 assignment);
+    }
+
+    public void resourceReleased(ReleaseResponse release) {
+        publish(KafkaTopics.RESOURCE_RELEASED,
+                NotificationType.RESOURCE_RELEASED,
+                release.getIncidentId(),
+                ResourceReleasedPayload.from(release));
     }
 
     public void incidentClosed(CloseIncidentResponse closure) {

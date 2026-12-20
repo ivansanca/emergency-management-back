@@ -49,6 +49,11 @@ public class KafkaTopicsConfig {
     }
 
     @Bean
+    public NewTopic resourceReleasedTopic() {
+        return topic(KafkaTopics.RESOURCE_RELEASED);
+    }
+
+    @Bean
     public NewTopic incidentClosedTopic() {
         return topic(KafkaTopics.INCIDENT_CLOSED);
     }

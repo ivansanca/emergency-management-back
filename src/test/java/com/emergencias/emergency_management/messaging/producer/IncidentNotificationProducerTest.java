@@ -1,6 +1,8 @@
 package com.emergencias.emergency_management.messaging.producer;
 
 import com.emergencias.emergency_management.dto.CloseIncidentResponse;
+import com.emergencias.emergency_management.dto.DecisionResponse;
+import com.emergencias.emergency_management.dto.ReleaseResponse;
 import com.emergencias.emergency_management.messaging.config.KafkaTopics;
 import com.emergencias.emergency_management.model.Incident;
 import com.emergencias.emergency_management.model.IncidentStatus;
@@ -15,10 +17,12 @@ import org.springframework.kafka.core.KafkaTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -79,5 +83,28 @@ class IncidentNotificationProducerTest {
         JsonNode message = sentMessage(KafkaTopics.INCIDENT_CLOSED);
         assertEquals("INCIDENT_CLOSED", message.get("eventType").asString());
         assertEquals(3, message.get("payload").get("releasedResources").asInt());
+    }
+
+    @Test
+    void resourceReleasedIsPublishedWithoutTheRecommendation() {
+        producer.resourceReleased(ReleaseResponse.builder()
+                .incidentId("incident-1")
+                .resourceId("BRP-51")
+                .resourceName("Autobomba rural")
+                .resourceType("RURAL_ENGINE")
+                .assignedAt(Instant.parse("2026-12-20T10:00:00Z"))
+                .releasedAt(Instant.parse("2026-12-20T11:30:00Z"))
+                .recommendation(DecisionResponse.builder().incidentId("incident-1").build())
+                .build());
+
+        JsonNode message = sentMessage(KafkaTopics.RESOURCE_RELEASED);
+        assertEquals("RESOURCE_RELEASED", message.get("eventType").asString());
+        assertEquals(1, message.get("schemaVersion").asInt());
+        JsonNode payload = message.get("payload");
+        assertEquals("BRP-51", payload.get("resourceId").asString());
+        assertEquals("RURAL_ENGINE", payload.get("resourceType").asString());
+        assertTrue(payload.get("assignedAt").asString().startsWith("2026-12-20T10:00"));
+        assertTrue(payload.get("releasedAt").asString().startsWith("2026-12-20T11:30"));
+        assertFalse(payload.has("recommendation"));
     }
 }

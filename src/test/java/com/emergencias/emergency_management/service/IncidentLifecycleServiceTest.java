@@ -3,6 +3,7 @@ package com.emergencias.emergency_management.service;
 import com.emergencias.emergency_management.dto.DecisionResponse;
 import com.emergencias.emergency_management.dto.DetectionAddedResponse;
 import com.emergencias.emergency_management.dto.IncidentSummary;
+import com.emergencias.emergency_management.dto.ReleaseResponse;
 import com.emergencias.emergency_management.dto.SeverityChangeResponse;
 import com.emergencias.emergency_management.exception.InvalidIncidentEventException;
 import com.emergencias.emergency_management.exception.InvalidRequestException;
@@ -19,6 +20,7 @@ import com.emergencias.emergency_management.model.ResourceType;
 import com.emergencias.emergency_management.model.Zone;
 import com.emergencias.emergency_management.repository.IncidentRepository;
 import com.emergencias.emergency_management.repository.ResourceRepository;
+import com.emergencias.emergency_management.repository.projection.ReleasedAssignmentRow;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -392,6 +394,104 @@ class IncidentLifecycleServiceTest {
         assertThrows(ConflictException.class,
                 () -> incidentLifecycleService.changeSeverity("incident-1", 2));
 
+        verifyNoInteractions(decisionService, incidentNotificationProducer);
+    }
+
+    // ---- Release of a resource ----
+
+    private static final Instant ASSIGNED_AT = Instant.parse("2026-12-20T10:00:00Z");
+    private static final Instant RELEASED_AT = Instant.parse("2026-12-20T11:30:00Z");
+
+    @Test
+    void releaseFreesTheResourceAndAnswersWithTheNewRecommendation() {
+        when(incidentRepository.findById("incident-1"))
+                .thenReturn(Optional.of(incident(IncidentStatus.ACTIVE)));
+        when(resourceRepository.findById("resource-1"))
+                .thenReturn(Optional.of(resource("FOREST_ENGINE", false)));
+        when(resourceRepository.releaseFromIncident("resource-1", "incident-1"))
+                .thenReturn(Optional.of(new ReleasedAssignmentRow(ASSIGNED_AT, RELEASED_AT)));
+        when(decisionService.recommend("incident-1")).thenReturn(RECOMMENDATION);
+
+        ReleaseResponse response = incidentLifecycleService.release("incident-1", "resource-1");
+
+        assertEquals("incident-1", response.getIncidentId());
+        assertEquals("resource-1", response.getResourceId());
+        assertEquals("Fire engine", response.getResourceName());
+        assertEquals("FOREST_ENGINE", response.getResourceType());
+        assertEquals(ASSIGNED_AT, response.getAssignedAt());
+        assertEquals(RELEASED_AT, response.getReleasedAt());
+        assertEquals(RECOMMENDATION, response.getRecommendation());
+        verify(incidentNotificationProducer).resourceReleased(response);
+        verify(incidentNotificationProducer, never()).incidentRecommendation(any());
+    }
+
+    @Test
+    void releaseFromAClosedIncidentIsAConflict() {
+        when(incidentRepository.findById("incident-1"))
+                .thenReturn(Optional.of(incident(IncidentStatus.CLOSED)));
+
+        ConflictException exception = assertThrows(ConflictException.class,
+                () -> incidentLifecycleService.release("incident-1", "resource-1"));
+
+        assertEquals("El incidente incident-1 está cerrado", exception.getMessage());
+        verify(resourceRepository, never()).releaseFromIncident(anyString(), anyString());
+        verifyNoInteractions(incidentNotificationProducer);
+    }
+
+    @Test
+    void releaseFromAnUnknownIncidentIsNotFound() {
+        when(incidentRepository.findById("incident-1")).thenReturn(Optional.empty());
+
+        assertThrows(NotFoundException.class,
+                () -> incidentLifecycleService.release("incident-1", "resource-1"));
+
+        verifyNoInteractions(resourceRepository, incidentNotificationProducer);
+    }
+
+    @Test
+    void releaseOfAnUnknownResourceIsNotFound() {
+        when(incidentRepository.findById("incident-1"))
+                .thenReturn(Optional.of(incident(IncidentStatus.ACTIVE)));
+        when(resourceRepository.findById("resource-1")).thenReturn(Optional.empty());
+
+        NotFoundException exception = assertThrows(NotFoundException.class,
+                () -> incidentLifecycleService.release("incident-1", "resource-1"));
+
+        assertEquals("No existe el recurso resource-1", exception.getMessage());
+        verify(resourceRepository, never()).releaseFromIncident(anyString(), anyString());
+    }
+
+    @Test
+    void releaseOfAResourceNotAssignedToTheIncidentIsAConflict() {
+        when(incidentRepository.findById("incident-1"))
+                .thenReturn(Optional.of(incident(IncidentStatus.ACTIVE)));
+        when(resourceRepository.findById("resource-1"))
+                .thenReturn(Optional.of(resource("FOREST_ENGINE", true)));
+        when(resourceRepository.releaseFromIncident("resource-1", "incident-1"))
+                .thenReturn(Optional.empty());
+
+        ConflictException exception = assertThrows(ConflictException.class,
+                () -> incidentLifecycleService.release("incident-1", "resource-1"));
+
+        assertEquals("El recurso resource-1 no está asignado al incidente incident-1",
+                exception.getMessage());
+        verifyNoInteractions(decisionService, incidentNotificationProducer);
+    }
+
+    @Test
+    void releaseFromAnIncidentClosedMeanwhileIsAConflict() {
+        when(incidentRepository.findById("incident-1"))
+                .thenReturn(Optional.of(incident(IncidentStatus.ACTIVE)))
+                .thenReturn(Optional.of(incident(IncidentStatus.CLOSED)));
+        when(resourceRepository.findById("resource-1"))
+                .thenReturn(Optional.of(resource("FOREST_ENGINE", false)));
+        when(resourceRepository.releaseFromIncident("resource-1", "incident-1"))
+                .thenReturn(Optional.empty());
+
+        ConflictException exception = assertThrows(ConflictException.class,
+                () -> incidentLifecycleService.release("incident-1", "resource-1"));
+
+        assertEquals("El incidente incident-1 está cerrado", exception.getMessage());
         verifyNoInteractions(decisionService, incidentNotificationProducer);
     }
 }

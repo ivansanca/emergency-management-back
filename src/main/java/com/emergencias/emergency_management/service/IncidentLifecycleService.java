@@ -4,6 +4,7 @@ import com.emergencias.emergency_management.dto.AssignmentResponse;
 import com.emergencias.emergency_management.dto.CloseIncidentResponse;
 import com.emergencias.emergency_management.dto.DecisionResponse;
 import com.emergencias.emergency_management.dto.DetectionAddedResponse;
+import com.emergencias.emergency_management.dto.ReleaseResponse;
 import com.emergencias.emergency_management.dto.SeverityChangeResponse;
 import com.emergencias.emergency_management.exception.ConflictException;
 import com.emergencias.emergency_management.exception.InvalidRequestException;
@@ -15,6 +16,7 @@ import com.emergencias.emergency_management.model.IncidentSource;
 import com.emergencias.emergency_management.model.IncidentStatus;
 import com.emergencias.emergency_management.repository.IncidentRepository;
 import com.emergencias.emergency_management.repository.ResourceRepository;
+import com.emergencias.emergency_management.repository.projection.ReleasedAssignmentRow;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -26,9 +28,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Decisions an operator takes on an incident: assigning resources, adding a
- * report to it, changing its severity and closing it. The system recommends;
- * a person decides.
+ * Decisions an operator takes on an incident: assigning and releasing
+ * resources, adding a report to it, changing its severity and closing it. The
+ * system recommends; a person decides.
  */
 @Service
 @RequiredArgsConstructor
@@ -60,9 +62,7 @@ public class IncidentLifecycleService {
                     "El recurso " + resourceId + " no está disponible");
         }
 
-        String resourceType = resource.getResourceType() != null
-                ? resource.getResourceType().getName()
-                : resource.getType();
+        String resourceType = typeOf(resource);
 
         List<String> eligibleTypes =
                 decisionService.eligibleResourceTypes(incidentId);
@@ -95,6 +95,70 @@ public class IncidentLifecycleService {
         incidentNotificationProducer.resourceAssigned(response);
 
         return response;
+    }
+
+    /**
+     * Releases a resource assigned to an open incident without closing it,
+     * for instance one that the recommendation reports as surplus after the
+     * severity was lowered. The assignment is kept, with its release time,
+     * as history, and the resource becomes available again.
+     * <p>
+     * The release takes the locks of the incident and the resource before
+     * checking that the incident is open and the resource assigned to it, so
+     * it cannot interleave with an assignment, a change of severity or a
+     * close. The recommendation is computed again after the release, within
+     * the transaction, and goes in the response: if the resource covered a
+     * need, it proposes a replacement. Only {@code resource-released} is
+     * published, after the commit; like the assignment, the release does not
+     * publish a new recommendation.
+     */
+    @Transactional
+    public ReleaseResponse release(String incidentId, String resourceId) {
+
+        Incident incident = findIncident(incidentId);
+
+        if (incident.isClosed()) {
+            throw new ConflictException(
+                    "El incidente " + incidentId + " está cerrado");
+        }
+
+        EmergencyResource resource = resourceRepository.findById(resourceId)
+                .orElseThrow(() -> new NotFoundException(
+                        "No existe el recurso " + resourceId));
+
+        ReleasedAssignmentRow released = resourceRepository
+                .releaseFromIncident(resourceId, incidentId)
+                .orElseThrow(() -> notReleasable(incidentId, resourceId));
+
+        log.info("Recurso {} liberado del incidente {}", resourceId, incidentId);
+
+        ReleaseResponse response = ReleaseResponse.builder()
+                .incidentId(incidentId)
+                .resourceId(resourceId)
+                .resourceName(resource.getName())
+                .resourceType(typeOf(resource))
+                .assignedAt(released.assignedAt())
+                .releasedAt(released.releasedAt())
+                .recommendation(decisionService.recommend(incidentId))
+                .build();
+
+        incidentNotificationProducer.resourceReleased(response);
+
+        return response;
+    }
+
+    /**
+     * Why the release found nothing to release. The query already holds the
+     * lock of the incident, so its status read now is the current one: a
+     * close that won the race leaves it closed.
+     */
+    private ConflictException notReleasable(String incidentId, String resourceId) {
+        if (findIncident(incidentId).isClosed()) {
+            return new ConflictException(
+                    "El incidente " + incidentId + " está cerrado");
+        }
+        return new ConflictException("El recurso " + resourceId
+                + " no está asignado al incidente " + incidentId);
     }
 
     /**
@@ -264,6 +328,13 @@ public class IncidentLifecycleService {
             throw new InvalidRequestException(
                     "Las coordenadas están fuera de Cantabria");
         }
+    }
+
+    /** Resources created before {@code HAS_TYPE} existed keep their type as a property. */
+    private static String typeOf(EmergencyResource resource) {
+        return resource.getResourceType() != null
+                ? resource.getResourceType().getName()
+                : resource.getType();
     }
 
     private Incident findIncident(String incidentId) {

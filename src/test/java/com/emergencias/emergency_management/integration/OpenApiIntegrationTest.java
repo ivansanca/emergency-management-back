@@ -185,6 +185,26 @@ class OpenApiIntegrationTest {
     }
 
     @Test
+    void recommendationListsTheSurplus() {
+        JsonNode surplus = schema("DecisionResponse").at("/properties/surplus");
+
+        assertEquals("#/components/schemas/SurplusResource", ref(surplus.get("items")));
+        assertEquals("date-time",
+                schema("SurplusResource").at("/properties/assignedAt/format").asString());
+    }
+
+    @Test
+    void releaseOfAResourceIsDocumented() {
+        JsonNode release = operation(
+                "/api/incidents/{incidentId}/assignments/{resourceId}/release", "post");
+
+        assertEquals("releaseResource", release.get("operationId").asString());
+        assertEquals(List.of("200", "404", "409", "503"), fieldNames(release.get("responses")));
+        assertEquals("#/components/schemas/ReleaseResponse",
+                ref(release.at("/responses/200/content/application~1json/schema")));
+    }
+
+    @Test
     void nearbyIncidentConflictHasItsOwnProblem() {
         JsonNode conflict = operation("/api/incidents", "post").at("/responses/409/content");
 

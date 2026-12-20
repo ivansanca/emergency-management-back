@@ -47,7 +47,8 @@ public class OpenApiConfig {
                         Núcleo de la plataforma de gestión de emergencias: \
                         registro de incidentes y avisos, consulta, \
                         recomendación de recursos según las reglas de \
-                        decisión, asignación, cambio de gravedad y cierre. \
+                        decisión, asignación y liberación de recursos, \
+                        cambio de gravedad y cierre. \
                         El sistema recomienda; las decisiones las toma un \
                         operador. Los errores se devuelven en formato \
                         Problem Details (RFC 9457).""")

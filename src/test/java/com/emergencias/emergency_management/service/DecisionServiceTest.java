@@ -4,6 +4,7 @@ import com.emergencias.emergency_management.config.DecisionProperties;
 import com.emergencias.emergency_management.dto.DecisionResponse;
 import com.emergencias.emergency_management.dto.ResourceRecommendation;
 import com.emergencias.emergency_management.dto.ResourceShortfall;
+import com.emergencias.emergency_management.dto.SurplusResource;
 import com.emergencias.emergency_management.exception.NotFoundException;
 import com.emergencias.emergency_management.model.Incident;
 import com.emergencias.emergency_management.model.IncidentStatus;
@@ -19,6 +20,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -84,8 +86,21 @@ class DecisionServiceTest {
                 .thenReturn(List.of(resources));
     }
 
+    private static final Instant ASSIGNED_AT = Instant.parse("2026-12-20T10:00:00Z");
+
     private static AssignedResourceRow assigned(String id, String type) {
-        return new AssignedResourceRow(id, type);
+        return new AssignedResourceRow(id, type, ASSIGNED_AT);
+    }
+
+    /** Assigned the given minutes after the first assignment. */
+    private static AssignedResourceRow assigned(String id, String type, int minute) {
+        return new AssignedResourceRow(id, type, ASSIGNED_AT.plusSeconds(60L * minute));
+    }
+
+    private static List<String> surplusIds(DecisionResponse response) {
+        return response.getSurplus().stream()
+                .map(SurplusResource::resourceId)
+                .toList();
     }
 
     private static List<String> recommendedIds(DecisionResponse response) {
@@ -122,6 +137,7 @@ class DecisionServiceTest {
                 response.getRuleApplied());
         assertEquals(List.of(), response.getRecommendations());
         assertEquals(List.of(), response.getShortfalls());
+        assertEquals(List.of(), response.getSurplus());
         verifyNoInteractions(resourceRepository, decisionProperties);
     }
 
@@ -280,6 +296,7 @@ class DecisionServiceTest {
 
         assertEquals(List.of("R1"), recommendedIds(response));
         assertEquals(List.of(), response.getShortfalls());
+        assertEquals(List.of(), response.getSurplus());
         assertEquals(
                 "Rule rule-1: Description. Necesidades: "
                         + "4 x FOREST_ENGINE/RURAL_ENGINE (asignados: 3)",
@@ -351,9 +368,11 @@ class DecisionServiceTest {
 
         assertEquals(List.of(), response.getRecommendations());
         assertEquals(List.of(), response.getShortfalls());
-        // Two assigned for one needed: the need counts only what it asks for.
+        // Two assigned for one needed: the need counts only what it asks for,
+        // and the one assigned last is left over.
         assertTrue(response.getRuleApplied().endsWith(
                 "1 x RURAL_ENGINE (asignados: 1)"));
+        assertEquals(List.of("A2"), surplusIds(response));
         verify(resourceRepository, never()).findAvailableForIncident(
                 any(), anyList(), anyDouble(), anyDouble());
         verify(resourceRepository, never()).findAvailableAerialResources(anyList());
@@ -402,10 +421,11 @@ class DecisionServiceTest {
 
         assertEquals(List.of(), response.getRecommendations());
         assertEquals(List.of(), response.getShortfalls());
+        assertEquals(List.of(), response.getSurplus());
     }
 
     @Test
-    void assignedResourcesOfOtherTypesOrWithoutTypeAreIgnored() {
+    void assignedResourcesOfOtherTypesOrWithoutTypeCoverNothingAndAreLeftOver() {
         givenIncident();
         givenLimits();
         when(decisionRuleRepository.findApplicableRules("incident-1"))
@@ -426,5 +446,74 @@ class DecisionServiceTest {
         assertEquals(List.of("R1"), recommendedIds(response));
         assertEquals("Rule rule-1: Description. Necesidades: 1 x RURAL_ENGINE",
                 response.getRuleApplied());
+        assertEquals(List.of("A1", "A2"), surplusIds(response));
+        assertNull(response.getSurplus().get(1).resourceType());
+    }
+
+    /** The forest rules of {@code 01-decision-rules.cypher} for IGP 1. */
+    private void givenForestRuleIgp1() {
+        when(decisionRuleRepository.findApplicableRules("incident-1"))
+                .thenReturn(List.of(
+                        row("RULE-FOREST-IGP1", 100, "FOREST_ENGINE", "ENGINES", 3),
+                        row("RULE-FOREST-IGP1", 100, "RURAL_ENGINE", "ENGINES", 3),
+                        row("RULE-FOREST-IGP1", 100, "WATER_TENDER", "WATER_TENDER", 1),
+                        row("RULE-FOREST-IGP1", 100, "COMMAND_UNIT", "COMMAND_UNIT", 1)));
+    }
+
+    @Test
+    void loweringFromIgp2ToIgp1ReportsWhatTheRuleNoLongerCounts() {
+        givenIncident();
+        givenForestRuleIgp1();
+        // Everything the IGP 2 rule asks for, in the order it was assigned.
+        givenAssigned(
+                assigned("F1", "FOREST_ENGINE", 0),
+                assigned("R1", "RURAL_ENGINE", 1),
+                assigned("W1", "WATER_TENDER", 2),
+                assigned("C1", "COMMAND_UNIT", 3),
+                assigned("F2", "FOREST_ENGINE", 4),
+                assigned("R2", "RURAL_ENGINE", 5),
+                assigned("W2", "WATER_TENDER", 6),
+                assigned("U1", "URBAN_ENGINE", 7),
+                assigned("H1", "AERIAL_UNIT", 8));
+
+        DecisionResponse response = decisionService.recommend("incident-1");
+
+        assertEquals(List.of(), response.getRecommendations());
+        assertEquals(List.of(), response.getShortfalls());
+        // The fourth engine and the second tender fill needs that are already
+        // complete; the urban engine and the aerial unit are not in the rule.
+        assertEquals(List.of("R2", "W2", "U1", "H1"), surplusIds(response));
+        assertEquals(
+                new SurplusResource("H1", "AERIAL_UNIT", ASSIGNED_AT.plusSeconds(480)),
+                response.getSurplus().getLast());
+        assertTrue(response.getRuleApplied().endsWith(
+                "1 x COMMAND_UNIT (asignados: 1), "
+                        + "3 x FOREST_ENGINE/RURAL_ENGINE (asignados: 3), "
+                        + "1 x WATER_TENDER (asignados: 1)"));
+        verify(resourceRepository, never()).findAvailableForIncident(
+                any(), anyList(), anyDouble(), anyDouble());
+    }
+
+    @Test
+    void engineOfTheGroupAssignedLastIsTheSurplus() {
+        givenIncident();
+        when(decisionRuleRepository.findApplicableRules("incident-1"))
+                .thenReturn(List.of(
+                        row("rule-1", 100, "FOREST_ENGINE", "ENGINES", 2),
+                        row("rule-1", 100, "RURAL_ENGINE", "ENGINES", 2)));
+        // Either type covers the group, so the one left over is the last
+        // assigned, whatever its type.
+        givenAssigned(
+                assigned("R1", "RURAL_ENGINE", 0),
+                assigned("F1", "FOREST_ENGINE", 1),
+                assigned("R2", "RURAL_ENGINE", 2));
+
+        DecisionResponse response = decisionService.recommend("incident-1");
+
+        assertEquals(
+                List.of(new SurplusResource(
+                        "R2", "RURAL_ENGINE", ASSIGNED_AT.plusSeconds(120))),
+                response.getSurplus());
+        assertEquals(2, response.getNeeds().getFirst().getAssigned());
     }
 }

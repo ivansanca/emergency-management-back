@@ -5,6 +5,7 @@ import com.emergencias.emergency_management.dto.DecisionResponse;
 import com.emergencias.emergency_management.dto.ResourceNeed;
 import com.emergencias.emergency_management.dto.ResourceRecommendation;
 import com.emergencias.emergency_management.dto.ResourceShortfall;
+import com.emergencias.emergency_management.dto.SurplusResource;
 import com.emergencias.emergency_management.exception.NotFoundException;
 import com.emergencias.emergency_management.model.Incident;
 import com.emergencias.emergency_management.repository.DecisionRuleRepository;
@@ -26,7 +27,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -47,6 +47,9 @@ import java.util.stream.Collectors;
  * cannot be found, reported as a shortfall. A new incident has no assignments,
  * so the automatic recommendation at registration takes the same path and
  * asks for the full rule.
+ * <p>
+ * The assigned resources that no requirement counts are reported as surplus.
+ * The service never releases them: the operator decides.
  */
 @Service
 @RequiredArgsConstructor
@@ -85,6 +88,9 @@ public class DecisionService {
                     .recommendations(List.of())
                     .shortfalls(List.of())
                     .needs(List.of())
+                    // Without a rule there is nothing to compare against, so
+                    // no assigned resource is reported as left over.
+                    .surplus(List.of())
                     .build();
         }
 
@@ -92,9 +98,10 @@ public class DecisionService {
 
         // Assigned resources are no longer available, so without this the
         // same need would be recommended again in full after every assignment.
-        List<Requirement> requirements = discountAssigned(
+        Allocation allocation = discountAssigned(
                 requirementsOf(selectedRule, applicableRules),
                 resourceRepository.findAssignedToIncident(incidentId));
+        List<Requirement> requirements = allocation.requirements();
 
         // Only the types still missing are searched: a need that is already
         // covered does not pay for the routing query.
@@ -169,11 +176,12 @@ public class DecisionService {
 
         log.info(
                 "Decisión para incidente {} mediante regla {}: "
-                        + "{} recursos ya asignados, {} recomendados, "
-                        + "{} necesidades sin cubrir",
+                        + "{} recursos ya asignados, {} sobrantes, "
+                        + "{} recomendados, {} necesidades sin cubrir",
                 incidentId,
                 selectedRule.ruleId(),
                 requirements.stream().mapToInt(Requirement::assigned).sum(),
+                allocation.surplus().size(),
                 recommendations.size(),
                 shortfalls.size());
 
@@ -185,6 +193,7 @@ public class DecisionService {
                 .recommendations(recommendations)
                 .shortfalls(shortfalls)
                 .needs(needs)
+                .surplus(allocation.surplus())
                 .build();
     }
 
@@ -333,32 +342,48 @@ public class DecisionService {
      * accepts its type and still has room, so a type that appears in two
      * requirements is never counted twice, and a requirement never counts
      * more resources than it asks for.
+     * <p>
+     * The assigned resources come oldest first, so within a requirement the
+     * resources assigned earliest are counted and, when it is already
+     * complete, the ones assigned last are the surplus: they were added to a
+     * need that was already covered, while the first ones have been working
+     * on the incident for longer. Whatever no requirement counts, because its
+     * type is not in the rule (or it has no type) or its requirement is full,
+     * is the surplus, in the order of assignment.
      */
-    private static List<Requirement> discountAssigned(
+    private static Allocation discountAssigned(
             List<Requirement> requirements,
             List<AssignedResourceRow> assignedResources) {
 
-        // A resource without a type cannot cover anything, and the TreeSet of
-        // the requirement types rejects null lookups.
-        List<String> uncountedTypes = new ArrayList<>(assignedResources.stream()
-                .map(AssignedResourceRow::type)
-                .filter(Objects::nonNull)
-                .toList());
+        List<AssignedResourceRow> uncounted = new ArrayList<>(assignedResources);
 
         List<Requirement> discounted = new ArrayList<>();
         for (Requirement requirement : requirements) {
             int assigned = 0;
-            Iterator<String> types = uncountedTypes.iterator();
-            while (assigned < requirement.quantity() && types.hasNext()) {
-                if (requirement.types().contains(types.next())) {
-                    types.remove();
+            Iterator<AssignedResourceRow> resources = uncounted.iterator();
+            while (assigned < requirement.quantity() && resources.hasNext()) {
+                // The TreeSet of the requirement types rejects null lookups.
+                String type = resources.next().type();
+                if (type != null && requirement.types().contains(type)) {
+                    resources.remove();
                     assigned++;
                 }
             }
             discounted.add(new Requirement(
                     requirement.types(), requirement.quantity(), assigned));
         }
-        return discounted;
+
+        List<SurplusResource> surplus = uncounted.stream()
+                .map(resource -> new SurplusResource(
+                        resource.id(), resource.type(), resource.assignedAt()))
+                .toList();
+
+        return new Allocation(discounted, surplus);
+    }
+
+    /** The requirements with what is assigned to them, and what is left over. */
+    private record Allocation(
+            List<Requirement> requirements, List<SurplusResource> surplus) {
     }
 
     /**

@@ -27,10 +27,24 @@ Content-Type: application/json
 
 { "severity": 2 }
 
-### 6. Cerrar el incidente -> libera sus recursos
+### 6. Bajar la gravedad (de IGP 2 a IGP 1) -> 200; surplus lista los recursos asignados
+###    que la nueva regla ya no cuenta (p. ej. el medio aéreo y la autobomba urbana)
+PATCH http://localhost:8080/api/incidents/INCIDENT_ID/severity
+Content-Type: application/json
+
+{ "severity": 1 }
+
+### 7. Liberar un recurso sobrante sin cerrar el incidente -> 200 con la recomendación
+###    recalculada; se publica en resource-released
+POST http://localhost:8080/api/incidents/INCIDENT_ID/assignments/RESOURCE_ID/release
+
+### 8. Liberar el mismo recurso otra vez -> 409 Conflict (ya no está asignado)
+POST http://localhost:8080/api/incidents/INCIDENT_ID/assignments/RESOURCE_ID/release
+
+### 9. Cerrar el incidente -> libera los recursos que le queden
 POST http://localhost:8080/api/incidents/INCIDENT_ID/close
 
-### 7. Cambiar la gravedad de un incidente cerrado -> 409 Conflict
+### 10. Cambiar la gravedad de un incidente cerrado -> 409 Conflict
 PATCH http://localhost:8080/api/incidents/INCIDENT_ID/severity
 Content-Type: application/json
 

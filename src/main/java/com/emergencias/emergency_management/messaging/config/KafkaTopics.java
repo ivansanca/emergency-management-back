@@ -24,5 +24,6 @@ public final class KafkaTopics {
     public static final String INCIDENT_CREATED = "incident-created";
     public static final String INCIDENT_RECOMMENDATION = "incident-recommendation";
     public static final String RESOURCE_ASSIGNED = "resource-assigned";
+    public static final String RESOURCE_RELEASED = "resource-released";
     public static final String INCIDENT_CLOSED = "incident-closed";
 }

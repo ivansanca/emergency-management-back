@@ -15,6 +15,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -333,6 +334,84 @@ class ApiIntegrationTest {
 
         post("/api/incidents/" + TestGraph.INCIDENT_ID + "/close", "");
         HttpResponse<String> closed = patchSeverity(TestGraph.INCIDENT_ID, "{\"severity\": 2}");
+        assertEquals(409, closed.statusCode());
+        assertEquals("El incidente " + TestGraph.INCIDENT_ID + " está cerrado", detail(closed));
+    }
+
+    // ---- POST /api/incidents/{id}/assignments/{resourceId}/release ----
+
+    private HttpResponse<String> release(String incidentId, String resourceId)
+            throws IOException, InterruptedException {
+
+        return post("/api/incidents/" + incidentId + "/assignments/" + resourceId + "/release", "");
+    }
+
+    private void assignOrigin() throws IOException, InterruptedException {
+        assertEquals(201, post("/api/incidents/" + TestGraph.INCIDENT_ID + "/assignments",
+                "{\"resourceId\": \"ENGINE-ORIGIN\"}").statusCode());
+    }
+
+    @Test
+    void releaseAnswersWithTheAssignmentAndTheNewRecommendation() throws Exception {
+        assignOrigin();
+
+        HttpResponse<String> response = release(TestGraph.INCIDENT_ID, "ENGINE-ORIGIN");
+
+        assertEquals(200, response.statusCode());
+        JsonNode body = jsonMapper.readTree(response.body());
+        assertEquals(TestGraph.INCIDENT_ID, body.get("incidentId").asString());
+        assertEquals("ENGINE-ORIGIN", body.get("resourceId").asString());
+        assertEquals("RURAL_ENGINE", body.get("resourceType").asString());
+        assertTrue(body.get("assignedAt").isString());
+        assertTrue(body.get("releasedAt").isString());
+        // Free again, it is the fastest engine for the need it covered.
+        assertEquals("ENGINE-ORIGIN",
+                body.at("/recommendation/recommendations/0/resourceId").asString());
+        assertTrue(body.at("/recommendation/surplus").isArray());
+        assertTrue(body.at("/recommendation/surplus").isEmpty());
+    }
+
+    @Test
+    void recommendationListsTheSurplus() throws Exception {
+        new TestGraph(neo4jClient).ruralEngine("ENGINE-PASS-2", "00002");
+        for (String engine : List.of("ENGINE-ORIGIN", "ENGINE-TARGET", "ENGINE-CUT", "ENGINE-PASS-2")) {
+            assertEquals(201, post("/api/incidents/" + TestGraph.INCIDENT_ID + "/assignments",
+                    "{\"resourceId\": \"" + engine + "\"}").statusCode());
+        }
+
+        JsonNode body = jsonMapper.readTree(
+                get("/api/incidents/" + TestGraph.INCIDENT_ID + "/recommendations").body());
+
+        assertEquals(1, body.get("surplus").size());
+        assertEquals("ENGINE-PASS-2", body.at("/surplus/0/resourceId").asString());
+        assertEquals("RURAL_ENGINE", body.at("/surplus/0/resourceType").asString());
+        assertTrue(body.at("/surplus/0/assignedAt").isString());
+    }
+
+    @Test
+    void releaseErrorsAreProblemDetailsInSpanish() throws Exception {
+        HttpResponse<String> unknownIncident = release("NO-EXISTE", "ENGINE-ORIGIN");
+        assertEquals(404, unknownIncident.statusCode());
+        assertEquals("No existe el incidente NO-EXISTE", detail(unknownIncident));
+
+        HttpResponse<String> unknownResource = release(TestGraph.INCIDENT_ID, "NO-EXISTE");
+        assertEquals(404, unknownResource.statusCode());
+        assertEquals("No existe el recurso NO-EXISTE", detail(unknownResource));
+
+        HttpResponse<String> notAssigned = release(TestGraph.INCIDENT_ID, "ENGINE-ORIGIN");
+        assertEquals(409, notAssigned.statusCode());
+        assertEquals("El recurso ENGINE-ORIGIN no está asignado al incidente "
+                + TestGraph.INCIDENT_ID, detail(notAssigned));
+
+        assignOrigin();
+        assertEquals(200, release(TestGraph.INCIDENT_ID, "ENGINE-ORIGIN").statusCode());
+        HttpResponse<String> twice = release(TestGraph.INCIDENT_ID, "ENGINE-ORIGIN");
+        assertEquals(409, twice.statusCode());
+        assertTrue(detail(twice).contains("no está asignado"));
+
+        assignOrigin();
+        post("/api/incidents/" + TestGraph.INCIDENT_ID + "/close", "");
+        HttpResponse<String> closed = release(TestGraph.INCIDENT_ID, "ENGINE-ORIGIN");
         assertEquals(409, closed.statusCode());
         assertEquals("El incidente " + TestGraph.INCIDENT_ID + " está cerrado", detail(closed));
     }

@@ -94,6 +94,7 @@ si se quieren generar los tipos sin arrancar la aplicación.
 | GET    | `/api/incidents/{id}`                        | Detalle: el incidente, sus detecciones y sus asignaciones |
 | GET    | `/api/incidents/{id}/recommendations`        | Recursos recomendados para el incidente                 |
 | POST   | `/api/incidents/{id}/assignments`            | Asigna un recurso (`{"resourceId": "..."}`)             |
+| POST   | `/api/incidents/{id}/assignments/{resourceId}/release` | Libera un recurso asignado sin cerrar el incidente |
 | PATCH  | `/api/incidents/{id}/severity`               | Cambia la gravedad (`{"severity": 2}`) y recalcula la recomendación |
 | POST   | `/api/incidents/{id}/close`                  | Cierra el incidente y libera sus recursos               |
 | POST   | `/api/resources`                             | Da de alta un recurso                                   |
@@ -186,6 +187,15 @@ regla: `resourceTypes` (los códigos de los tipos que la cubren), `quantity`
 `recommendations` (los recursos recomendados para lo que falta).
 `recommendations` y `shortfalls` siguen igual que antes.
 
+`surplus` lista los recursos asignados (y no liberados) que la regla ya no
+cuenta en ninguna necesidad, con `resourceId`, `resourceType` (el código; la
+consola lo traduce con el catálogo) y `assignedAt`. Un recurso sobra si su tipo
+no está en la regla (el medio aéreo al bajar un incendio forestal de IGP 2 a
+IGP 1) o si su necesidad ya está completa. Dentro de cada necesidad cuentan
+primero los asignados antes, así que sobran los asignados más tarde. Es una
+lista vacía si no sobra nada o si no hay regla aplicable. El sistema no libera
+nada por su cuenta: avisa y el operador decide.
+
 ### Catálogo
 
 `GET /api/incident-types` devuelve los tipos de incidente que tienen alguna
@@ -211,8 +221,8 @@ curl -X POST http://localhost:8080/api/incidents \
 ```
 
 En [`http/ciclo-vida-incidente.http`](http/ciclo-vida-incidente.http) hay el
-ciclo completo (recomendación, asignación, cambio de gravedad y cierre) listo para lanzar desde el
-IDE.
+ciclo completo (recomendación, asignación, cambio de gravedad, liberación y
+cierre) listo para lanzar desde el IDE.
 
 ### Gravedad
 
@@ -236,6 +246,32 @@ o un sensor no pueden valorar la gravedad, así que la ajusta el operador con
 
 Ver [`http/ciclo-vida-incidente.http`](http/ciclo-vida-incidente.http).
 
+### Liberar un recurso
+
+Cerrar un incidente libera todos sus recursos a la vez. Para liberar uno solo,
+por ejemplo uno que aparece en `surplus` tras bajar la gravedad:
+
+```bash
+curl -X POST http://localhost:8080/api/incidents/INCIDENT_ID/assignments/RESOURCE_ID/release
+```
+
+- **Qué hace.** Pone `releasedAt` en la relación `ASSIGNED_TO` y deja el
+  recurso disponible. La relación no se borra: queda como historial, igual que
+  al cerrar.
+- **Respuesta.** 200 con el incidente, el recurso (id, nombre y tipo),
+  `assignedAt`, `releasedAt` y la recomendación recalculada tras liberarlo. Si
+  el recurso cubría una necesidad, la recomendación propone un sustituto.
+- **Errores.** 404 si no existe el incidente o el recurso. 409 si el incidente
+  está cerrado o si el recurso no está asignado ahora a ese incidente (también
+  al liberarlo dos veces).
+- **A la vez que otras operaciones.** Toma el bloqueo del incidente y del
+  recurso antes de comprobar nada, en el mismo orden que la asignación, así que
+  no se cruza con una asignación, un cambio de gravedad o un cierre del mismo
+  incidente.
+- **Notificación.** Tras confirmar la transacción se publica en
+  `resource-released`. No se publica una recomendación nueva, igual que al
+  asignar: va en la respuesta.
+
 ## Topics de Kafka
 
 | Topic                     | Uso                                                        |
@@ -247,6 +283,7 @@ Ver [`http/ciclo-vida-incidente.http`](http/ciclo-vida-incidente.http).
 | `incident-created`        | Notificación: incidente registrado                         |
 | `incident-recommendation` | Notificación: recomendación calculada                      |
 | `resource-assigned`       | Notificación: recurso asignado                             |
+| `resource-released`       | Notificación: recurso liberado sin cerrar el incidente (recurso, tipo, `assignedAt` y `releasedAt`) |
 | `incident-closed`         | Notificación: incidente cerrado                            |
 
 Las altas del operador tienen su propio topic y su propio consumidor para que
@@ -259,7 +296,7 @@ incidente llegan en orden.
 
 Todas van en un sobre con `schemaVersion` (hoy 1). La versión sube cuando un
 cambio rompe a los consumidores (quitar o renombrar un campo, o cambiar su
-significado), no cuando solo se añaden campos, como `needs` en
+significado), no cuando solo se añaden campos, como `needs` y `surplus` en
 `incident-recommendation`.
 
 ## Tests

@@ -6,6 +6,7 @@ import com.emergencias.emergency_management.api.dto.SeverityRequest;
 import com.emergencias.emergency_management.dto.AssignmentResponse;
 import com.emergencias.emergency_management.dto.CloseIncidentResponse;
 import com.emergencias.emergency_management.dto.DetectionAddedResponse;
+import com.emergencias.emergency_management.dto.ReleaseResponse;
 import com.emergencias.emergency_management.dto.SeverityChangeResponse;
 import com.emergencias.emergency_management.service.IncidentLifecycleService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -19,13 +20,14 @@ import org.springframework.web.bind.annotation.*;
 
 /**
  * REST endpoints for the decisions an operator takes on an incident: assigning
- * resources, adding a report to it, changing its severity and closing it.
+ * and releasing resources, adding a report to it, changing its severity and
+ * closing it.
  */
 @RestController
 @RequestMapping("/api/incidents")
 @RequiredArgsConstructor
 @Tag(name = "Gestión de incidentes",
-        description = "Decisiones del operador: asignar recursos, añadir avisos, cambiar la gravedad y cerrar.")
+        description = "Decisiones del operador: asignar y liberar recursos, añadir avisos, cambiar la gravedad y cerrar.")
 public class IncidentLifecycleController {
 
     private final IncidentLifecycleService incidentLifecycleService;
@@ -44,6 +46,25 @@ public class IncidentLifecycleController {
 
         return incidentLifecycleService.assign(
                 incidentId, request.getResourceId());
+    }
+
+    /**
+     * Releases one resource without closing the incident. Answers 200 with
+     * the released assignment and the recommendation computed afterwards.
+     */
+    @PostMapping("/{incidentId}/assignments/{resourceId}/release")
+    @Operation(operationId = "releaseResource",
+            summary = "Libera un recurso asignado sin cerrar el incidente")
+    @ApiResponse(responseCode = "200",
+            description = "Recurso liberado, con la recomendación recalculada")
+    @ApiResponse(responseCode = "404", description = "No existe el incidente o el recurso")
+    @ApiResponse(responseCode = "409",
+            description = "El incidente está cerrado o el recurso no está asignado ahora a ese incidente")
+    public ReleaseResponse release(
+            @PathVariable String incidentId,
+            @PathVariable String resourceId) {
+
+        return incidentLifecycleService.release(incidentId, resourceId);
     }
 
     /**
