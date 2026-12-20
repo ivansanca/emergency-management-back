@@ -3,6 +3,7 @@ package com.emergencias.emergency_management.repository;
 import com.emergencias.emergency_management.dto.ResourceSummary;
 import com.emergencias.emergency_management.model.EmergencyResource;
 import com.emergencias.emergency_management.repository.projection.AssignedResourceRow;
+import com.emergencias.emergency_management.repository.projection.ReleasedAssignmentRow;
 import com.emergencias.emergency_management.repository.projection.ResourceCandidateRow;
 import org.springframework.data.neo4j.repository.Neo4jRepository;
 import org.springframework.data.neo4j.repository.query.Query;
@@ -145,17 +146,19 @@ public interface ResourceRepository
             @Param("eligibleTypes") List<String> eligibleTypes);
 
     /**
-     * Resources assigned to the incident right now, with their type, oldest
-     * assignment first. Released assignments are history and do not count.
-     * The type falls back to the property of the resource, as in the rest of
-     * the queries, for resources created before {@code HAS_TYPE} existed.
+     * Resources assigned to the incident right now, with their type and
+     * assignment time, oldest assignment first. Released assignments are
+     * history and do not count. The type falls back to the property of the
+     * resource, as in the rest of the queries, for resources created before
+     * {@code HAS_TYPE} existed.
      */
     @Query("""
         MATCH (r:Resource)-[a:ASSIGNED_TO]->(:Incident {id: $incidentId})
         WHERE a.releasedAt IS NULL
         OPTIONAL MATCH (r)-[:HAS_TYPE]->(rt:ResourceType)
         RETURN r.id AS id,
-               coalesce(rt.name, r.type) AS type
+               coalesce(rt.name, r.type) AS type,
+               a.assignedAt AS assignedAt
         ORDER BY a.assignedAt ASC, id ASC
         """)
     List<AssignedResourceRow> findAssignedToIncident(
@@ -184,6 +187,37 @@ public interface ResourceRepository
         RETURN a.assignedAt
         """)
     Optional<Instant> assignToIncident(
+            @Param("resourceId") String resourceId,
+            @Param("incidentId") String incidentId);
+
+    /**
+     * Releases the resource from the incident if the incident is still open
+     * and the resource is assigned to it right now. The assignment is kept,
+     * with its release time, as history, as when the incident is closed.
+     * Returns the times of the assignment, or empty when there was nothing to
+     * release.
+     * <p>
+     * It takes the write lock of both nodes before reading the conditions,
+     * in the same order as the assignment, so a release cannot interleave
+     * with an assignment, a change of severity or a close of the same
+     * incident, and two releases of the same resource cannot both succeed.
+     */
+    @Query("""
+        MATCH (i:Incident {id: $incidentId})
+        MATCH (r:Resource {id: $resourceId})
+        SET i._lock = true, r._lock = true
+        REMOVE i._lock, r._lock
+
+        WITH i, r
+        WHERE coalesce(i.status, 'ACTIVE') <> 'CLOSED'
+        MATCH (r)-[a:ASSIGNED_TO]->(i)
+        WHERE a.releasedAt IS NULL
+        SET a.releasedAt = datetime(),
+            r.available = true
+        RETURN a.assignedAt AS assignedAt,
+               a.releasedAt AS releasedAt
+        """)
+    Optional<ReleasedAssignmentRow> releaseFromIncident(
             @Param("resourceId") String resourceId,
             @Param("incidentId") String incidentId);
 
